@@ -21,6 +21,8 @@
 //! title, icon, render function). Native OS windows for pop-outs are
 //! the `app-shell-native` crate's.
 
+mod clicks;
+mod clock;
 mod commands;
 mod drop;
 mod geometry;
@@ -34,6 +36,8 @@ mod theme;
 #[cfg(feature = "ui")]
 pub mod ui;
 
+pub use clicks::{Button, ClickRule, Clicks, Point};
+pub use clock::{Clock, SteppedClock, SystemClock};
 pub use commands::{Bindings, Command, DefaultKeymap, KeyChord, Keymap, Ran};
 pub use drop::{
     Bar, Drop, EDGE_BAND, PIN_MARGIN, SPLIT_MAX, SPLIT_MIN, SPLIT_SHARE, bar_drop, contains,
