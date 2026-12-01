@@ -19,6 +19,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
+use crate::metrics::WindowMetrics;
 use crate::model::{Rect, WindowId, Workspace};
 
 /// A platform's windows, as the main window's shell drives them.
@@ -144,3 +145,99 @@ pub struct WindowControls {
 /// by the shell to choose the phone or the desktop layout.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ViewportSize(pub Signal<(f64, f64)>);
+
+/// The window's size and scale, as the platform knows them: what
+/// `app-shell-native` puts in context for each window's root and writes
+/// on every resize and every change of scale (a window moved to another
+/// monitor). [`use_window_metrics`] reads it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct WindowMetricsHandle(pub Signal<WindowMetrics>);
+
+/// The size and scale of the window this component is drawn in. The
+/// component renders again when either changes.
+///
+/// Under `app-shell-native` both are the platform's. On the web the size
+/// is what [`AppShell`](super::AppShell) measures and the scale is one.
+/// Outside both (a bare component in a test) it is the default: zero by
+/// zero at a scale of one.
+///
+/// ```ignore
+/// let metrics = use_window_metrics();
+/// let (w, h) = metrics.read().physical(); // pixels to rasterise at
+/// ```
+#[must_use]
+pub fn use_window_metrics() -> ReadSignal<WindowMetrics> {
+    let given = try_use_context::<WindowMetricsHandle>();
+    let own = use_signal(WindowMetrics::default);
+    given.map_or(own, |handle| handle.0).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::metrics::Scale;
+
+    thread_local! {
+        static METRICS: RefCell<Option<Signal<WindowMetrics>>> = const { RefCell::new(None) };
+    }
+
+    /// A view that draws what it is told about its window.
+    #[allow(non_snake_case)]
+    fn View() -> Element {
+        let metrics = use_window_metrics();
+        let m = *metrics.read();
+        let (w, h) = m.physical();
+        rsx! { "{m.width}x{m.height}@{m.scale.get()} {w}x{h}px" }
+    }
+
+    /// A window's root as `app-shell-native` makes it: the platform's
+    /// metrics in context, written from outside the view.
+    #[allow(non_snake_case)]
+    fn PlatformRoot() -> Element {
+        let metrics = use_signal(|| WindowMetrics::from_physical(2000, 1200, 2.0));
+        use_context_provider(|| WindowMetricsHandle(metrics));
+        use_hook(|| METRICS.with(|m| *m.borrow_mut() = Some(metrics)));
+        rsx! { View {} }
+    }
+
+    fn draw(dom: &mut VirtualDom) -> String {
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+        dioxus_ssr::render(dom)
+    }
+
+    fn platform_says(dom: &VirtualDom, metrics: WindowMetrics) {
+        let mut signal = METRICS.with(|m| *m.borrow()).expect("the root is mounted");
+        dom.in_runtime(|| signal.set(metrics));
+    }
+
+    #[test]
+    fn a_view_is_drawn_again_when_its_window_is_resized() {
+        let mut dom = VirtualDom::new(PlatformRoot);
+        dom.rebuild_in_place();
+        assert_eq!(draw(&mut dom), "1000x600@2 2000x1200px");
+        platform_says(&dom, WindowMetrics::from_physical(1600, 1000, 2.0));
+        assert_eq!(draw(&mut dom), "800x500@2 1600x1000px");
+    }
+
+    #[test]
+    fn a_view_is_drawn_again_when_only_the_scale_changes() {
+        // The window moved to a monitor of another scale and its surface
+        // kept its pixels: no resize, but the view must still hear.
+        let mut dom = VirtualDom::new(PlatformRoot);
+        dom.rebuild_in_place();
+        assert_eq!(draw(&mut dom), "1000x600@2 2000x1200px");
+        platform_says(&dom, WindowMetrics::from_physical(2000, 1200, 1.0));
+        assert_eq!(draw(&mut dom), "2000x1200@1 2000x1200px");
+    }
+
+    #[test]
+    fn a_view_with_no_window_reads_the_default() {
+        let mut dom = VirtualDom::new(View);
+        dom.rebuild_in_place();
+        assert_eq!(draw(&mut dom), "0x0@1 0x0px");
+        assert_eq!(WindowMetrics::default().scale, Scale::ONE);
+    }
+}

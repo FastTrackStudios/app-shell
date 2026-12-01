@@ -27,6 +27,7 @@ mod commands;
 mod drop;
 mod geometry;
 pub mod gestures;
+mod metrics;
 mod model;
 mod ops;
 pub mod palette;
@@ -44,6 +45,7 @@ pub use drop::{
     drop_at, drop_in, float_rect, snap_at,
 };
 pub use geometry::{Direction, Placed, Slide, area_rects, neighbour, scroll_to, slides};
+pub use metrics::{Scale, WindowMetrics};
 pub use model::{
     Above, Aliases, Area, Axis, Child, Chrome, ClosedPane, Corner, Dock, Docks, Float, Group,
     GroupAlias, GroupId, History, LinkId, Location, Node, Pane, PaneId, Pin, Rect, Shown, Side,

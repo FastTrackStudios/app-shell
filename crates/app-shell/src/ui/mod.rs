@@ -60,4 +60,7 @@ pub use split::NodeView;
 pub use stack::{StackView, TabBar, TabBody};
 pub use switcher::Switcher;
 pub use window::{InPageWindows, SoloView, WindowBody};
-pub use windows::{HubMessage, LayoutHub, ViewportSize, WindowControls, WindowSystem, Windows};
+pub use windows::{
+    HubMessage, LayoutHub, ViewportSize, WindowControls, WindowMetricsHandle, WindowSystem,
+    Windows, use_window_metrics,
+};
