@@ -9,6 +9,7 @@
 
 mod bar;
 mod chrome;
+mod clicks;
 mod foot;
 pub mod icons;
 mod kinds;
@@ -36,6 +37,7 @@ pub use chrome::{
     BarButton, DragArea, LIGHT, LIGHT_GAP, LIGHTS_LEFT, LIGHTS_WIDTH, SearchField, TOP_BAR_H,
     ToolbarButton, ToolbarGroup, TopBar, WindowLights,
 };
+pub use clicks::{ClickCounter, use_clicks};
 pub use foot::{Destination, PrimaryAction};
 pub use icons::{Icon, IconView, PUZZLE, named, named_icon};
 pub use kinds::{Render, TabCtx, TabHooks, TabKind, TabKinds};
