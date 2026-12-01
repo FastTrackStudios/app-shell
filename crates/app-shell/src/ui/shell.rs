@@ -22,12 +22,13 @@ use super::sidebar::{
 use super::stack::DragLayer;
 use super::switcher::Switcher;
 use super::window::{InPageWindows, SoloView, WindowBody};
-use super::windows::{HubMessage, LayoutHub, ViewportSize, Windows};
+use super::windows::{HubMessage, LayoutHub, ViewportSize, WindowMetricsHandle, Windows};
 use crate::commands::{Command, DefaultKeymap, KeyChord, Keymap, Ran};
 use crate::gestures::{
     DRAG_SLOP, Detent, PHONE_BELOW, Settle, drawer_progress, drawer_settles_open, drawer_width,
     sheet_settle, starts_edge_swipe,
 };
+use crate::metrics::{Scale, WindowMetrics};
 use crate::model::{Axis, GroupId, Pane, PaneId, Rect, Side, SplitId, WindowId, Workspace};
 use crate::ops::{Dest, Target, WorkspaceError};
 use crate::theme::Theme;
@@ -101,6 +102,94 @@ pub enum KeyScope {
     /// While the active tab is of this kind, before the [`Keymap`]: a
     /// view's own keys (⌘Z in a chart, plain letters for note input).
     Kind(String),
+    /// While this pane is the active one, before its kind's keys: one
+    /// panel's own keys. Two panels of one kind each bind Delete, and
+    /// only the one the person last pressed in hears it.
+    Pane(PaneId),
+}
+
+/// Whether the shell's root holds the keyboard when nothing under it
+/// does: everywhere but a browser.
+///
+/// Blitz gives the focus on a press only to a text field, a checkbox
+/// and the like; a press on anything else clears it, and a key with no
+/// focused element is sent to the document's root, above every handler
+/// the shell or a view has. So without this a key goes nowhere after
+/// the first click in a panel. A browser focuses the nearest focusable
+/// ancestor of a press itself, and a page may have more than the shell
+/// in it, so there the shell leaves the focus alone.
+pub const KEEPS_FOCUS: bool = cfg!(not(target_arch = "wasm32"));
+
+/// Resolves the next time the runtime polls, not now: after every
+/// handler of the event being dispatched has run.
+async fn after_this_event() {
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        if waited {
+            std::task::Poll::Ready(())
+        } else {
+            waited = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Where in the order of [`Shell::press_key`] a bound key is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyLayer {
+    Pane,
+    Kind,
+    Window,
+}
+
+/// The layer a key bound in `scope` is offered at while `active` is the
+/// active pane; `None` when it does not hold now (another pane's key,
+/// another kind's).
+pub(crate) fn key_layer(scope: &KeyScope, active: Option<&Pane>) -> Option<KeyLayer> {
+    match scope {
+        KeyScope::Window => Some(KeyLayer::Window),
+        KeyScope::Kind(kind) => active
+            .is_some_and(|p| p.view.0 == *kind)
+            .then_some(KeyLayer::Kind),
+        KeyScope::Pane(id) => active
+            .is_some_and(|p| p.id == *id)
+            .then_some(KeyLayer::Pane),
+    }
+}
+
+/// Binds `keys` for the pane `pane` while the calling component is
+/// mounted: each is heard only while `pane` is the active one, before
+/// its kind's keys, the keymap and the window's
+/// ([`Shell::press_key`]'s order). A handler that returns false lets the
+/// key go on.
+///
+/// The keys are those of the first render; to change them, call
+/// [`Shell::bind_keys`] with [`KeyScope::Pane`].
+///
+/// ```ignore
+/// fn editor(ctx: TabCtx) -> Element {
+///     use_pane_keys(&ctx.pane.id, vec![(delete, Rc::new(move |_| { remove_selected(); true }))]);
+///     rsx! { /* ... */ }
+/// }
+/// ```
+pub fn use_pane_keys(pane: &PaneId, keys: Vec<(KeyChord, KeyRun)>) {
+    let shell = use_shell();
+    let owner = use_hook(|| {
+        let owner = format!("pane:{}", pane.0);
+        let keys = keys
+            .into_iter()
+            .map(|(chord, run)| BoundKey {
+                chord,
+                scope: KeyScope::Pane(pane.clone()),
+                run,
+            })
+            .collect();
+        shell.bind_keys(&owner, keys);
+        owner
+    });
+    use_drop(move || shell.bind_keys(&owner, Vec::new()));
 }
 
 /// What a [`BoundKey`] does, told the active tab; whether it took the key.
@@ -304,6 +393,11 @@ pub struct Shell {
     /// Where the shell's root is in the window (its overlays are placed
     /// from it).
     pub(crate) origin: Signal<(f64, f64)>,
+    /// The shell's root element once it is mounted: what holds the
+    /// keyboard when nothing under it does.
+    pub(crate) root: Signal<Option<Rc<MountedData>>>,
+    /// Whether the keyboard's focus is on the root or something under it.
+    pub(crate) focus_inside: Signal<bool>,
     /// The phone's drawer is out.
     pub(crate) drawer: Signal<bool>,
     /// How open the drawer is under the finger (0 to 1), while dragged.
@@ -838,6 +932,23 @@ impl Shell {
         matches!(&*self.gesture.peek(), Some(Gesture::Tab { live: true, .. }))
     }
 
+    /// Gives the keyboard to the shell's root, so the next key reaches
+    /// [`Self::press_key`]. The shell does this itself when it mounts
+    /// and whenever the focus leaves everything under it (see
+    /// [`KEEPS_FOCUS`]); an app calls it after it took the focus away
+    /// itself (it closed a text field of its own).
+    pub fn focus_root(&self) {
+        let Some(root) = self.root.peek().clone() else {
+            return;
+        };
+        let mut inside = self.focus_inside;
+        spawn(async move {
+            if root.set_focus(true).await.is_ok() {
+                inside.set(true);
+            }
+        });
+    }
+
     /// What the keys `owner` binds are from now on (none: it binds none),
     /// past the app's [`Keymap`]: a tab kind's before it, the window's
     /// after it. Between owners, the first to bind a chord wins it.
@@ -853,36 +964,34 @@ impl Shell {
         }
     }
 
-    /// Does what `chord` asks in this window, as a key pressed in it:
-    /// the active tab's kind's bound keys, then the [`Keymap`]'s command,
-    /// then the window's bound keys. Whether something took it.
+    /// Does what `chord` asks in this window, as a key pressed in it.
+    /// Whether something took it. The key is offered in this order, and
+    /// stops at the first that takes it:
+    ///
+    /// 1. the active pane's own bound keys ([`KeyScope::Pane`]),
+    /// 2. the active pane's kind's ([`KeyScope::Kind`]),
+    /// 3. the [`Keymap`]'s command,
+    /// 4. the window's ([`KeyScope::Window`]).
     pub fn press_key(&self, chord: &KeyChord) -> bool {
         let active = {
             let layout = self.layout.peek();
             layout.active.as_ref().and_then(|a| layout.pane(a)).cloned()
         };
+        // Cloned out: a key's handler may bind or unbind keys itself.
         let bound: Vec<BoundKey> = self
             .bound
             .peek()
             .iter()
             .flat_map(|(_, keys)| keys.iter().filter(|k| k.chord == *chord).cloned())
             .collect();
-        let kind = active.as_ref().map(|p| p.view.0.as_str());
-        let in_kind = bound
-            .iter()
-            .filter(|k| matches!(&k.scope, KeyScope::Kind(v) if Some(v.as_str()) == kind));
-        for k in in_kind {
-            if (k.run)(active.as_ref()) {
-                return true;
-            }
-        }
-        if self.key(chord) {
-            return true;
-        }
-        bound
-            .iter()
-            .filter(|k| k.scope == KeyScope::Window)
-            .any(|k| (k.run)(active.as_ref()))
+        let pane = active.as_ref();
+        let offer = |layer: KeyLayer| {
+            bound
+                .iter()
+                .filter(|k| key_layer(&k.scope, pane) == Some(layer))
+                .any(|k| (k.run)(pane))
+        };
+        offer(KeyLayer::Pane) || offer(KeyLayer::Kind) || self.key(chord) || offer(KeyLayer::Window)
     }
 
     fn key(&self, chord: &KeyChord) -> bool {
@@ -1263,7 +1372,16 @@ pub fn AppShell(
     let layout = layout.unwrap_or(own_layout);
     let window_id = use_signal(|| window.clone());
     let given_size = try_use_context::<ViewportSize>();
+    let given_metrics = try_use_context::<WindowMetricsHandle>();
     let measured = use_signal(|| (0.0_f64, 0.0_f64));
+    // With no platform to say (the web), the shell's own measure is what
+    // `use_window_metrics` reads under it, at a scale of one.
+    let own_metrics = use_signal(WindowMetrics::default);
+    use_hook(|| {
+        if given_metrics.is_none() {
+            provide_context(WindowMetricsHandle(own_metrics));
+        }
+    });
     let mut form_sig = use_signal(|| form.unwrap_or(FormFactor::Desktop));
     let start = sidebar_state.unwrap_or_default();
     let right_start = right_sidebar_state.unwrap_or_default();
@@ -1301,6 +1419,8 @@ pub fn AppShell(
         section_open: Signal::new(std::collections::HashMap::new()),
         tip: Signal::new(None),
         origin: Signal::new((0.0, 0.0)),
+        root: Signal::new(None),
+        focus_inside: Signal::new(false),
         drawer: Signal::new(false),
         drawer_drag: Signal::new(None),
         drawer_dragged: CopyValue::new(false),
@@ -1314,7 +1434,17 @@ pub fn AppShell(
         hooks,
     });
     // The window's size: the platform's (native), else measured here.
-    let size = given_size.map_or_else(|| *measured.read(), |v| *v.0.read());
+    let size = given_metrics.map_or_else(
+        || given_size.map_or_else(|| *measured.read(), |v| *v.0.read()),
+        |m| m.0.read().size(),
+    );
+    if given_metrics.is_none() {
+        let mut own_metrics = own_metrics;
+        let now = WindowMetrics::new(size.0, size.1, Scale::ONE);
+        if *own_metrics.peek() != now {
+            own_metrics.set(now);
+        }
+    }
     let mut viewport = shell.viewport;
     if *viewport.peek() != size {
         viewport.set(size);
@@ -1434,6 +1564,11 @@ pub fn AppShell(
             style: "{style}",
             tabindex: 0,
             onmounted: move |event| {
+                let mut root = shell.root;
+                root.set(Some(event.data()));
+                if KEEPS_FOCUS {
+                    shell.focus_root();
+                }
                 let mut measured = measured;
                 spawn(async move {
                     if let Ok(rect) = event.data().get_client_rect().await {
@@ -1463,6 +1598,30 @@ pub fn AppShell(
                 {
                     let mut g = shell.gesture;
                     g.set(Some(Gesture::Drawer { start: (p.x, p.y), from: 0.0 }));
+                }
+            },
+            // The focus came to the root or to something under it.
+            onfocusin: move |_| {
+                let mut inside = shell.focus_inside;
+                if !*inside.peek() {
+                    inside.set(true);
+                }
+            },
+            // The focus left the root or something under it. If it went
+            // to something else under the root, that says so with a
+            // `focusin` in this same dispatch; if it went nowhere (a
+            // press on something Blitz does not focus), the root takes
+            // it, or the next key would go to nobody.
+            onfocusout: move |_| {
+                let mut inside = shell.focus_inside;
+                inside.set(false);
+                if KEEPS_FOCUS {
+                    spawn(async move {
+                        after_this_event().await;
+                        if !*shell.focus_inside.peek() {
+                            shell.focus_root();
+                        }
+                    });
                 }
             },
             onkeydown: move |event| {

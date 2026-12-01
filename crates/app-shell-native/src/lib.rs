@@ -31,9 +31,10 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use app_shell::ui::{
-    HubMessage, LIGHTS_WIDTH, LayoutHub, ViewportSize, WindowControls, WindowSystem, Windows,
+    HubMessage, LIGHTS_WIDTH, LayoutHub, ViewportSize, WindowControls, WindowMetricsHandle,
+    WindowSystem, Windows,
 };
-use app_shell::{Rect, WindowId};
+use app_shell::{Rect, Scale, WindowId, WindowMetrics};
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy, View, WindowConfig};
 use dioxus::core::ScopeId;
 use dioxus::prelude::*;
@@ -199,8 +200,8 @@ struct Desk {
     app_id: Option<String>,
     /// Each window's root, told when its window gains or loses the focus.
     focus: RefCell<Vec<(OsId, UnboundedSender<bool>)>>,
-    /// Each window's root, told its window's new size (logical points).
-    sizes: RefCell<Vec<(OsId, UnboundedSender<Size>)>>,
+    /// Each window's root, told its window's new size and scale.
+    sizes: RefCell<Vec<(OsId, UnboundedSender<WindowMetrics>)>>,
     /// Every window's loads (`net`): one provider, as one browser has.
     net: Arc<dyn blitz_traits::net::NetProvider>,
     /// Shots asked on the control socket, taken by the main root.
@@ -208,12 +209,13 @@ struct Desk {
 }
 
 impl Desk {
-    /// The OS window `os` is now `size` (logical points).
-    fn resized(&self, os: OsId, size: (f64, f64)) {
-        self.sizes.borrow_mut().retain(|(_, s)| !s.is_closed());
-        for (w, s) in self.sizes.borrow().iter() {
+    /// The OS window `os` has a new size or a new scale.
+    fn resized(&self, os: OsId, metrics: WindowMetrics) {
+        let mut sizes = self.sizes.borrow_mut();
+        sizes.retain(|(_, s)| !s.is_closed());
+        for (w, s) in sizes.iter() {
             if *w == os {
-                let _ = s.unbounded_send(size);
+                let _ = s.unbounded_send(metrics);
             }
         }
     }
@@ -343,18 +345,23 @@ fn controls(
 /// controls in context (unless the system draws the frame).
 fn use_frame(desk: &Rc<Desk>, window: &Arc<dyn OsWindow>, close: Callback<()>) {
     let focused = use_signal(|| true);
-    let size = use_signal(|| logical_size(window.as_ref()));
+    let metrics = use_signal(|| metrics_of(window.as_ref(), None));
+    let size = use_signal(|| metrics.peek().size());
     use_context_provider(|| ViewportSize(size));
+    use_context_provider(|| WindowMetricsHandle(metrics));
     let desk = desk.clone();
     let window = window.clone();
     use_hook(move || {
-        let (tx, mut rx) = unbounded::<(f64, f64)>();
+        let (tx, mut rx) = unbounded::<WindowMetrics>();
         desk.sizes.borrow_mut().push((window.id(), tx));
         spawn(async move {
-            let mut size = size;
-            while let Some(s) = rx.next().await {
-                if *size.peek() != s {
-                    size.set(s);
+            let (mut size, mut metrics) = (size, metrics);
+            while let Some(m) = rx.next().await {
+                if *metrics.peek() != m {
+                    metrics.set(m);
+                }
+                if *size.peek() != m.size() {
+                    size.set(m.size());
                 }
             }
         });
@@ -448,7 +455,7 @@ struct App {
 
 /// Where `window`'s content is on screen, logical points.
 fn content_rect(window: &dyn OsWindow) -> Option<Rect> {
-    let scale = window.scale_factor();
+    let scale = Scale::new(window.scale_factor()).get();
     let outer = window.outer_position().ok()?;
     let inset = window.surface_position();
     let size = window.surface_size();
@@ -462,6 +469,14 @@ fn content_rect(window: &dyn OsWindow) -> Option<Rect> {
 }
 
 impl App {
+    /// The OS window an event names: a pop-out's, else the main one.
+    fn os_window(&self, id: OsId) -> Option<Arc<dyn OsWindow>> {
+        self.popouts
+            .get(&id)
+            .map(|o| Arc::clone(&o.view.window))
+            .or_else(|| self.desk.main.borrow().clone())
+    }
+
     /// Do what the shells asked.
     fn asks(&mut self, event_loop: &dyn ActiveEventLoop) {
         let asks = std::mem::take(&mut *self.desk.requests.borrow_mut());
@@ -674,14 +689,18 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(on) => self.desk.focused(window, *on),
             // AppKit lays its title bar out again on a resize.
             WindowEvent::SurfaceResized(_) => {
-                let os = self
-                    .popouts
-                    .get(&window)
-                    .map(|o| Arc::clone(&o.view.window))
-                    .or_else(|| self.desk.main.borrow().clone());
-                if let Some(os) = os {
+                if let Some(os) = self.os_window(window) {
                     fit_lights(os.as_ref(), self.desk.decorated);
-                    self.desk.resized(window, logical_size(os.as_ref()));
+                    self.desk.resized(window, metrics_of(os.as_ref(), None));
+                }
+            }
+            // A window moved to a monitor of another scale. The surface's
+            // new size, if it gets one, follows as a resize; the scale is
+            // the event's, which the window may not report yet.
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(os) = self.os_window(window) {
+                    self.desk
+                        .resized(window, metrics_of(os.as_ref(), Some(*scale_factor)));
                 }
             }
             _ => {}
@@ -751,14 +770,15 @@ impl dioxus::document::Document for Head {
     }
 }
 
-/// A window's size, logical points.
-type Size = (f64, f64);
-
-/// `window`'s content size in logical points.
-fn logical_size(window: &dyn OsWindow) -> (f64, f64) {
-    let scale = window.scale_factor().max(0.1);
+/// `window`'s content size and scale: at `scale` when the platform has
+/// just said it, else at the window's own.
+fn metrics_of(window: &dyn OsWindow, scale: Option<f64>) -> WindowMetrics {
     let s = window.surface_size();
-    (f64::from(s.width) / scale, f64::from(s.height) / scale)
+    WindowMetrics::from_physical(
+        s.width,
+        s.height,
+        scale.unwrap_or_else(|| window.scale_factor()),
+    )
 }
 
 #[cfg(target_os = "macos")]

@@ -9,6 +9,7 @@
 
 mod bar;
 mod chrome;
+mod clicks;
 mod foot;
 pub mod icons;
 mod kinds;
@@ -36,6 +37,7 @@ pub use chrome::{
     BarButton, DragArea, LIGHT, LIGHT_GAP, LIGHTS_LEFT, LIGHTS_WIDTH, SearchField, TOP_BAR_H,
     ToolbarButton, ToolbarGroup, TopBar, WindowLights,
 };
+pub use clicks::{ClickCounter, use_clicks};
 pub use foot::{Destination, PrimaryAction};
 pub use icons::{Icon, IconView, PUZZLE, named, named_icon};
 pub use kinds::{Render, TabCtx, TabHooks, TabKind, TabKinds};
@@ -46,8 +48,8 @@ pub use overlay::{
 pub use palette::{PaletteSources, ViewCommand, use_palette_sources, use_view_commands};
 pub use popup::{MenuAction, MenuItem, Popup, PopupContent, PopupLayer, under};
 pub use shell::{
-    AppShell, BoundKey, FormFactor, KeyRun, KeyScope, KeymapHandle, PaletteOverlay, SHELL_CSS,
-    Shell, Tabs, use_shell, use_window_layout, window_title,
+    AppShell, BoundKey, FormFactor, KEEPS_FOCUS, KeyRun, KeyScope, KeymapHandle, PaletteOverlay,
+    SHELL_CSS, Shell, Tabs, use_pane_keys, use_shell, use_window_layout, window_title,
 };
 pub use sidebar::{
     RIGHT_SIDEBAR_WIDTH, RightSidebarState, SIDEBAR_FOLD_BELOW, SIDEBAR_MAX, SIDEBAR_MIN,
@@ -58,4 +60,7 @@ pub use split::NodeView;
 pub use stack::{StackView, TabBar, TabBody};
 pub use switcher::Switcher;
 pub use window::{InPageWindows, SoloView, WindowBody};
-pub use windows::{HubMessage, LayoutHub, ViewportSize, WindowControls, WindowSystem, Windows};
+pub use windows::{
+    HubMessage, LayoutHub, ViewportSize, WindowControls, WindowMetricsHandle, WindowSystem,
+    Windows, use_window_metrics,
+};
