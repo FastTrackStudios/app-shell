@@ -181,6 +181,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-shell-headless"
+version = "0.1.0"
+dependencies = [
+ "anyrender",
+ "anyrender_vello_cpu",
+ "app-shell",
+ "blitz-dom",
+ "blitz-paint",
+ "blitz-traits",
+ "dioxus",
+ "dioxus-native-dom",
+ "keyboard-types",
+ "peniko",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "app-shell-native"
 version = "0.1.0"
 dependencies = [

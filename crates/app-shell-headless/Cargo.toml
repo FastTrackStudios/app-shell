@@ -1,0 +1,24 @@
+[package]
+name = "app-shell-headless"
+description = "app-shell's windows with no screen: a Dioxus root laid out and drawn by Blitz on the CPU, on a clock that moves only when told, sent synthetic pointer, key and resize input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+app-shell.workspace = true
+dioxus = { workspace = true, features = ["macro", "html", "signals", "hooks", "document"] }
+# The document a window's root is built into, its events and its painter on
+# the CPU: the versions app-shell-native's dioxus-native pins, so one build
+# serves both.
+dioxus-native-dom = "=0.8.0-alpha.3"
+blitz-dom = "=0.3.0-beta.4"
+blitz-traits = "=0.3.0-beta.4"
+blitz-paint = "=0.3.0-beta.4"
+anyrender = "0.14"
+anyrender_vello_cpu = "0.18"
+peniko = "0.6"
+# Key names and modifiers, as blitz-traits' events carry them.
+keyboard-types = "0.8"
+thiserror.workspace = true
