@@ -108,6 +108,34 @@ pub enum KeyScope {
     Pane(PaneId),
 }
 
+/// Whether the shell's root holds the keyboard when nothing under it
+/// does: everywhere but a browser.
+///
+/// Blitz gives the focus on a press only to a text field, a checkbox
+/// and the like; a press on anything else clears it, and a key with no
+/// focused element is sent to the document's root, above every handler
+/// the shell or a view has. So without this a key goes nowhere after
+/// the first click in a panel. A browser focuses the nearest focusable
+/// ancestor of a press itself, and a page may have more than the shell
+/// in it, so there the shell leaves the focus alone.
+pub const KEEPS_FOCUS: bool = cfg!(not(target_arch = "wasm32"));
+
+/// Resolves the next time the runtime polls, not now: after every
+/// handler of the event being dispatched has run.
+async fn after_this_event() {
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        if waited {
+            std::task::Poll::Ready(())
+        } else {
+            waited = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
 /// Where in the order of [`Shell::press_key`] a bound key is offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyLayer {
@@ -365,6 +393,11 @@ pub struct Shell {
     /// Where the shell's root is in the window (its overlays are placed
     /// from it).
     pub(crate) origin: Signal<(f64, f64)>,
+    /// The shell's root element once it is mounted: what holds the
+    /// keyboard when nothing under it does.
+    pub(crate) root: Signal<Option<Rc<MountedData>>>,
+    /// Whether the keyboard's focus is on the root or something under it.
+    pub(crate) focus_inside: Signal<bool>,
     /// The phone's drawer is out.
     pub(crate) drawer: Signal<bool>,
     /// How open the drawer is under the finger (0 to 1), while dragged.
@@ -899,6 +932,23 @@ impl Shell {
         matches!(&*self.gesture.peek(), Some(Gesture::Tab { live: true, .. }))
     }
 
+    /// Gives the keyboard to the shell's root, so the next key reaches
+    /// [`Self::press_key`]. The shell does this itself when it mounts
+    /// and whenever the focus leaves everything under it (see
+    /// [`KEEPS_FOCUS`]); an app calls it after it took the focus away
+    /// itself (it closed a text field of its own).
+    pub fn focus_root(&self) {
+        let Some(root) = self.root.peek().clone() else {
+            return;
+        };
+        let mut inside = self.focus_inside;
+        spawn(async move {
+            if root.set_focus(true).await.is_ok() {
+                inside.set(true);
+            }
+        });
+    }
+
     /// What the keys `owner` binds are from now on (none: it binds none),
     /// past the app's [`Keymap`]: a tab kind's before it, the window's
     /// after it. Between owners, the first to bind a chord wins it.
@@ -1369,6 +1419,8 @@ pub fn AppShell(
         section_open: Signal::new(std::collections::HashMap::new()),
         tip: Signal::new(None),
         origin: Signal::new((0.0, 0.0)),
+        root: Signal::new(None),
+        focus_inside: Signal::new(false),
         drawer: Signal::new(false),
         drawer_drag: Signal::new(None),
         drawer_dragged: CopyValue::new(false),
@@ -1512,6 +1564,11 @@ pub fn AppShell(
             style: "{style}",
             tabindex: 0,
             onmounted: move |event| {
+                let mut root = shell.root;
+                root.set(Some(event.data()));
+                if KEEPS_FOCUS {
+                    shell.focus_root();
+                }
                 let mut measured = measured;
                 spawn(async move {
                     if let Ok(rect) = event.data().get_client_rect().await {
@@ -1541,6 +1598,30 @@ pub fn AppShell(
                 {
                     let mut g = shell.gesture;
                     g.set(Some(Gesture::Drawer { start: (p.x, p.y), from: 0.0 }));
+                }
+            },
+            // The focus came to the root or to something under it.
+            onfocusin: move |_| {
+                let mut inside = shell.focus_inside;
+                if !*inside.peek() {
+                    inside.set(true);
+                }
+            },
+            // The focus left the root or something under it. If it went
+            // to something else under the root, that says so with a
+            // `focusin` in this same dispatch; if it went nowhere (a
+            // press on something Blitz does not focus), the root takes
+            // it, or the next key would go to nobody.
+            onfocusout: move |_| {
+                let mut inside = shell.focus_inside;
+                inside.set(false);
+                if KEEPS_FOCUS {
+                    spawn(async move {
+                        after_this_event().await;
+                        if !*shell.focus_inside.peek() {
+                            shell.focus_root();
+                        }
+                    });
                 }
             },
             onkeydown: move |event| {
