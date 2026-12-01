@@ -741,6 +741,7 @@ fn a_window_resized_across_the_phone_width_changes_its_layout() {
     let mut window = WINDOW.with(|w| *w.borrow()).expect("mounted");
     dom.in_runtime(|| window.set(crate::WindowMetrics::from_physical(400, 700, 1.0)));
     assert!(metrics_drawn(&mut dom).contains("data-form=\"phone\""));
+}
 
 #[test]
 fn a_key_goes_to_the_active_pane_before_its_kind_the_keymap_and_the_window() {
