@@ -669,3 +669,146 @@ fn layers_draw_at_the_root_in_the_shells_context_from_the_first_render() {
     let html = dioxus_ssr::render(&dom);
     assert!(html.contains("a layer over 0 tabs"), "{html}");
 }
+
+#[test]
+fn a_key_goes_to_the_active_pane_before_its_kind_the_keymap_and_the_window() {
+    use super::{BoundKey, KeyScope};
+    use crate::commands::KeyChord;
+    use std::rc::Rc;
+    let heard: Rc<RefCell<Vec<String>>> = Rc::default();
+    let h = Rc::clone(&heard);
+    run(tabs(&["a", "b"]), move |shell| {
+        let key = |text: &str| KeyChord::parse(text, false).unwrap();
+        let said = |what: &'static str, takes: bool| {
+            let h = Rc::clone(&h);
+            move |_: Option<&Pane>| {
+                h.borrow_mut().push(what.to_owned());
+                takes
+            }
+        };
+        let pane = |id: &str| KeyScope::Pane(PaneId::new(id));
+        shell.bind_keys(
+            "editors",
+            vec![
+                // Bound in the order that would be wrong: the window's
+                // first, the pane's last.
+                BoundKey::new(key("Delete"), KeyScope::Window, said("window", true)),
+                BoundKey::new(
+                    key("Delete"),
+                    KeyScope::Kind("v".into()),
+                    said("kind", true),
+                ),
+                BoundKey::new(key("Delete"), pane("b"), said("pane b", true)),
+                BoundKey::new(key("Delete"), pane("a"), said("pane a", true)),
+                // A pane's key that does not take it lets it go on.
+                BoundKey::new(key("X"), pane("a"), said("pane a passes", false)),
+                BoundKey::new(key("X"), KeyScope::Kind("v".into()), said("kind x", true)),
+            ],
+        );
+        // `a` is active: its Delete, and nobody else's.
+        assert!(shell.press_key(&key("Delete")));
+        assert!(shell.press_key(&key("X")));
+        // The person presses in `b` (what a stack's pointerdown does).
+        shell.apply_quiet(|w| w.activate(&PaneId::new("b")));
+        assert!(shell.press_key(&key("Delete")));
+    });
+    assert_eq!(
+        *heard.borrow(),
+        ["pane a", "pane a passes", "kind x", "pane b"]
+    );
+}
+
+#[test]
+fn delete_in_one_of_two_panels_of_a_kind_does_not_reach_the_other() {
+    // The fault Studio met: Delete in the MIDI editor deleted the item
+    // in the view behind it. Two panes of one kind, each with its own
+    // Delete; a third pane of the kind binds none.
+    use super::{BoundKey, KeyScope};
+    use crate::commands::KeyChord;
+    use std::rc::Rc;
+    let deleted: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let d = Rc::clone(&deleted);
+    run(tabs(&["a", "b", "c"]), move |shell| {
+        let delete = KeyChord::parse("Delete", false).unwrap();
+        for id in ["a", "b"] {
+            let d = Rc::clone(&d);
+            shell.bind_keys(
+                &format!("pane:{id}"),
+                vec![BoundKey::new(
+                    delete.clone(),
+                    KeyScope::Pane(PaneId::new(id)),
+                    move |_| {
+                        d.borrow_mut().push(id);
+                        true
+                    },
+                )],
+            );
+        }
+        shell.apply_quiet(|w| w.activate(&PaneId::new("b")));
+        assert!(shell.press_key(&delete));
+        // In a pane that binds no Delete, neither of the others hears.
+        shell.apply_quiet(|w| w.activate(&PaneId::new("c")));
+        assert!(!shell.press_key(&delete));
+        // A pane that went takes its keys with it.
+        shell.bind_keys("pane:b", Vec::new());
+        shell.apply_quiet(|w| w.activate(&PaneId::new("b")));
+        assert!(!shell.press_key(&delete));
+    });
+    assert_eq!(*deleted.borrow(), ["b"]);
+}
+
+#[test]
+fn a_key_scope_holds_only_for_its_pane_or_its_kind() {
+    use super::KeyScope;
+    use super::shell::{KeyLayer, key_layer};
+    let a = Pane::new("a", "v", "A");
+    let pane = |id: &str| KeyScope::Pane(PaneId::new(id));
+    assert_eq!(key_layer(&pane("a"), Some(&a)), Some(KeyLayer::Pane));
+    assert_eq!(key_layer(&pane("b"), Some(&a)), None);
+    assert_eq!(key_layer(&pane("a"), None), None);
+    assert_eq!(
+        key_layer(&KeyScope::Kind("v".into()), Some(&a)),
+        Some(KeyLayer::Kind)
+    );
+    assert_eq!(key_layer(&KeyScope::Kind("w".into()), Some(&a)), None);
+    assert_eq!(key_layer(&KeyScope::Window, None), Some(KeyLayer::Window));
+}
+
+thread_local! {
+    static PANE_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn a_view_binds_its_panes_keys_while_it_is_mounted() {
+    use super::{KeyRun, use_pane_keys};
+    use crate::commands::KeyChord;
+    use std::rc::Rc;
+    #[allow(non_snake_case)]
+    fn Root() -> Element {
+        let layout = use_signal(|| tabs(&["a", "b"]));
+        let kinds = TabKinds::new().with(TabKind::new("v", "V", |ctx: TabCtx| {
+            let id = ctx.pane.id.0.clone();
+            let run: KeyRun = Rc::new(move |_| {
+                PANE_KEYS.with(|k| k.borrow_mut().push(id.clone()));
+                true
+            });
+            let delete = KeyChord::parse("Delete", false).unwrap();
+            use_pane_keys(&ctx.pane.id, vec![(delete, run)]);
+            let shell = use_shell();
+            let first = ctx.pane.id.0 == "a";
+            use_hook(move || {
+                if first {
+                    let delete = KeyChord::parse("Delete", false).unwrap();
+                    assert!(shell.press_key(&delete));
+                }
+            });
+            rsx! { "{ctx.pane.title}" }
+        }));
+        rsx! { AppShell { layout, kinds, tabs: Tabs::On, form: FormFactor::Desktop } }
+    }
+    PANE_KEYS.with(|k| k.borrow_mut().clear());
+    let mut dom = VirtualDom::new(Root);
+    dom.rebuild_in_place();
+    // Only the active tab is mounted, so only `a` has bound its key.
+    assert_eq!(PANE_KEYS.with(|k| k.borrow().clone()), ["a"]);
+}
