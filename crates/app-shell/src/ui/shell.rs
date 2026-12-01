@@ -102,6 +102,66 @@ pub enum KeyScope {
     /// While the active tab is of this kind, before the [`Keymap`]: a
     /// view's own keys (⌘Z in a chart, plain letters for note input).
     Kind(String),
+    /// While this pane is the active one, before its kind's keys: one
+    /// panel's own keys. Two panels of one kind each bind Delete, and
+    /// only the one the person last pressed in hears it.
+    Pane(PaneId),
+}
+
+/// Where in the order of [`Shell::press_key`] a bound key is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyLayer {
+    Pane,
+    Kind,
+    Window,
+}
+
+/// The layer a key bound in `scope` is offered at while `active` is the
+/// active pane; `None` when it does not hold now (another pane's key,
+/// another kind's).
+pub(crate) fn key_layer(scope: &KeyScope, active: Option<&Pane>) -> Option<KeyLayer> {
+    match scope {
+        KeyScope::Window => Some(KeyLayer::Window),
+        KeyScope::Kind(kind) => active
+            .is_some_and(|p| p.view.0 == *kind)
+            .then_some(KeyLayer::Kind),
+        KeyScope::Pane(id) => active
+            .is_some_and(|p| p.id == *id)
+            .then_some(KeyLayer::Pane),
+    }
+}
+
+/// Binds `keys` for the pane `pane` while the calling component is
+/// mounted: each is heard only while `pane` is the active one, before
+/// its kind's keys, the keymap and the window's
+/// ([`Shell::press_key`]'s order). A handler that returns false lets the
+/// key go on.
+///
+/// The keys are those of the first render; to change them, call
+/// [`Shell::bind_keys`] with [`KeyScope::Pane`].
+///
+/// ```ignore
+/// fn editor(ctx: TabCtx) -> Element {
+///     use_pane_keys(&ctx.pane.id, vec![(delete, Rc::new(move |_| { remove_selected(); true }))]);
+///     rsx! { /* ... */ }
+/// }
+/// ```
+pub fn use_pane_keys(pane: &PaneId, keys: Vec<(KeyChord, KeyRun)>) {
+    let shell = use_shell();
+    let owner = use_hook(|| {
+        let owner = format!("pane:{}", pane.0);
+        let keys = keys
+            .into_iter()
+            .map(|(chord, run)| BoundKey {
+                chord,
+                scope: KeyScope::Pane(pane.clone()),
+                run,
+            })
+            .collect();
+        shell.bind_keys(&owner, keys);
+        owner
+    });
+    use_drop(move || shell.bind_keys(&owner, Vec::new()));
 }
 
 /// What a [`BoundKey`] does, told the active tab; whether it took the key.
@@ -854,36 +914,34 @@ impl Shell {
         }
     }
 
-    /// Does what `chord` asks in this window, as a key pressed in it:
-    /// the active tab's kind's bound keys, then the [`Keymap`]'s command,
-    /// then the window's bound keys. Whether something took it.
+    /// Does what `chord` asks in this window, as a key pressed in it.
+    /// Whether something took it. The key is offered in this order, and
+    /// stops at the first that takes it:
+    ///
+    /// 1. the active pane's own bound keys ([`KeyScope::Pane`]),
+    /// 2. the active pane's kind's ([`KeyScope::Kind`]),
+    /// 3. the [`Keymap`]'s command,
+    /// 4. the window's ([`KeyScope::Window`]).
     pub fn press_key(&self, chord: &KeyChord) -> bool {
         let active = {
             let layout = self.layout.peek();
             layout.active.as_ref().and_then(|a| layout.pane(a)).cloned()
         };
+        // Cloned out: a key's handler may bind or unbind keys itself.
         let bound: Vec<BoundKey> = self
             .bound
             .peek()
             .iter()
             .flat_map(|(_, keys)| keys.iter().filter(|k| k.chord == *chord).cloned())
             .collect();
-        let kind = active.as_ref().map(|p| p.view.0.as_str());
-        let in_kind = bound
-            .iter()
-            .filter(|k| matches!(&k.scope, KeyScope::Kind(v) if Some(v.as_str()) == kind));
-        for k in in_kind {
-            if (k.run)(active.as_ref()) {
-                return true;
-            }
-        }
-        if self.key(chord) {
-            return true;
-        }
-        bound
-            .iter()
-            .filter(|k| k.scope == KeyScope::Window)
-            .any(|k| (k.run)(active.as_ref()))
+        let pane = active.as_ref();
+        let offer = |layer: KeyLayer| {
+            bound
+                .iter()
+                .filter(|k| key_layer(&k.scope, pane) == Some(layer))
+                .any(|k| (k.run)(pane))
+        };
+        offer(KeyLayer::Pane) || offer(KeyLayer::Kind) || self.key(chord) || offer(KeyLayer::Window)
     }
 
     fn key(&self, chord: &KeyChord) -> bool {

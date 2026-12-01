@@ -49,7 +49,7 @@ pub use palette::{PaletteSources, ViewCommand, use_palette_sources, use_view_com
 pub use popup::{MenuAction, MenuItem, Popup, PopupContent, PopupLayer, under};
 pub use shell::{
     AppShell, BoundKey, FormFactor, KeyRun, KeyScope, KeymapHandle, PaletteOverlay, SHELL_CSS,
-    Shell, Tabs, use_shell, use_window_layout, window_title,
+    Shell, Tabs, use_pane_keys, use_shell, use_window_layout, window_title,
 };
 pub use sidebar::{
     RIGHT_SIDEBAR_WIDTH, RightSidebarState, SIDEBAR_FOLD_BELOW, SIDEBAR_MAX, SIDEBAR_MIN,
