@@ -22,12 +22,13 @@ use super::sidebar::{
 use super::stack::DragLayer;
 use super::switcher::Switcher;
 use super::window::{InPageWindows, SoloView, WindowBody};
-use super::windows::{HubMessage, LayoutHub, ViewportSize, Windows};
+use super::windows::{HubMessage, LayoutHub, ViewportSize, WindowMetricsHandle, Windows};
 use crate::commands::{Command, DefaultKeymap, KeyChord, Keymap, Ran};
 use crate::gestures::{
     DRAG_SLOP, Detent, PHONE_BELOW, Settle, drawer_progress, drawer_settles_open, drawer_width,
     sheet_settle, starts_edge_swipe,
 };
+use crate::metrics::{Scale, WindowMetrics};
 use crate::model::{Axis, GroupId, Pane, PaneId, Rect, Side, SplitId, WindowId, Workspace};
 use crate::ops::{Dest, Target, WorkspaceError};
 use crate::theme::Theme;
@@ -1263,7 +1264,16 @@ pub fn AppShell(
     let layout = layout.unwrap_or(own_layout);
     let window_id = use_signal(|| window.clone());
     let given_size = try_use_context::<ViewportSize>();
+    let given_metrics = try_use_context::<WindowMetricsHandle>();
     let measured = use_signal(|| (0.0_f64, 0.0_f64));
+    // With no platform to say (the web), the shell's own measure is what
+    // `use_window_metrics` reads under it, at a scale of one.
+    let own_metrics = use_signal(WindowMetrics::default);
+    use_hook(|| {
+        if given_metrics.is_none() {
+            provide_context(WindowMetricsHandle(own_metrics));
+        }
+    });
     let mut form_sig = use_signal(|| form.unwrap_or(FormFactor::Desktop));
     let start = sidebar_state.unwrap_or_default();
     let right_start = right_sidebar_state.unwrap_or_default();
@@ -1314,7 +1324,17 @@ pub fn AppShell(
         hooks,
     });
     // The window's size: the platform's (native), else measured here.
-    let size = given_size.map_or_else(|| *measured.read(), |v| *v.0.read());
+    let size = given_metrics.map_or_else(
+        || given_size.map_or_else(|| *measured.read(), |v| *v.0.read()),
+        |m| m.0.read().size(),
+    );
+    if given_metrics.is_none() {
+        let mut own_metrics = own_metrics;
+        let now = WindowMetrics::new(size.0, size.1, Scale::ONE);
+        if *own_metrics.peek() != now {
+            own_metrics.set(now);
+        }
+    }
     let mut viewport = shell.viewport;
     if *viewport.peek() != size {
         viewport.set(size);

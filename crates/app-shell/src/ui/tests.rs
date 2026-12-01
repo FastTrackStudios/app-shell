@@ -669,3 +669,76 @@ fn layers_draw_at_the_root_in_the_shells_context_from_the_first_render() {
     let html = dioxus_ssr::render(&dom);
     assert!(html.contains("a layer over 0 tabs"), "{html}");
 }
+
+thread_local! {
+    static WINDOW: RefCell<Option<Signal<crate::WindowMetrics>>> = const { RefCell::new(None) };
+}
+
+/// A window's root as the native side makes it (the platform's metrics in
+/// context), around a shell whose one tab draws what it is told.
+#[allow(non_snake_case)]
+fn MetricsHarness(start: crate::WindowMetrics) -> Element {
+    let metrics = use_signal(|| start);
+    use_context_provider(|| super::WindowMetricsHandle(metrics));
+    use_hook(|| WINDOW.with(|w| *w.borrow_mut() = Some(metrics)));
+    let layout = use_signal(|| tabs(&["a"]));
+    let kinds = TabKinds::new().with(TabKind::new("v", "V", |_: TabCtx| {
+        let m = *super::use_window_metrics().read();
+        rsx! { span { "data-told": "{m.width}x{m.height}@{m.scale.get()}" } }
+    }));
+    rsx! { AppShell { layout, kinds } }
+}
+
+fn metrics_drawn(dom: &mut VirtualDom) -> String {
+    for _ in 0..4 {
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    dioxus_ssr::render(dom)
+}
+
+#[test]
+fn a_tab_under_the_shell_hears_a_resize_and_a_change_of_scale() {
+    let start = crate::WindowMetrics::from_physical(2000, 1200, 2.0);
+    let mut dom = VirtualDom::new_with_props(MetricsHarness, start);
+    dom.rebuild_in_place();
+    let html = metrics_drawn(&mut dom);
+    assert!(html.contains("data-told=\"1000x600@2\""), "{html}");
+    assert!(html.contains("data-form=\"desktop\""));
+
+    let mut window = WINDOW.with(|w| *w.borrow()).expect("mounted");
+    dom.in_runtime(|| window.set(crate::WindowMetrics::from_physical(2400, 1200, 2.0)));
+    let html = metrics_drawn(&mut dom);
+    assert!(
+        html.contains("data-told=\"1200x600@2\""),
+        "a resize: {html}"
+    );
+
+    // Only the scale: the same pixels on a monitor at 1x.
+    dom.in_runtime(|| window.set(crate::WindowMetrics::from_physical(2400, 1200, 1.0)));
+    let html = metrics_drawn(&mut dom);
+    assert!(
+        html.contains("data-told=\"2400x1200@1\""),
+        "a scale: {html}"
+    );
+}
+
+#[test]
+fn a_phone_wide_window_is_a_phone_on_its_first_frame() {
+    let start = crate::WindowMetrics::from_physical(800, 1600, 2.0);
+    let mut dom = VirtualDom::new_with_props(MetricsHarness, start);
+    dom.rebuild_in_place();
+    let first = dioxus_ssr::render(&dom);
+    assert!(first.contains("data-form=\"phone\""), "{first}");
+}
+
+#[test]
+fn a_window_resized_across_the_phone_width_changes_its_layout() {
+    let start = crate::WindowMetrics::from_physical(1000, 700, 1.0);
+    let mut dom = VirtualDom::new_with_props(MetricsHarness, start);
+    dom.rebuild_in_place();
+    assert!(metrics_drawn(&mut dom).contains("data-form=\"desktop\""));
+    let mut window = WINDOW.with(|w| *w.borrow()).expect("mounted");
+    dom.in_runtime(|| window.set(crate::WindowMetrics::from_physical(400, 700, 1.0)));
+    assert!(metrics_drawn(&mut dom).contains("data-form=\"phone\""));
+}
