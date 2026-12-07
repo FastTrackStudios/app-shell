@@ -40,16 +40,24 @@ opentelemetry = "0.30"
 opentelemetry_sdk = { version = "0.30", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.30", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls-webpki-roots", "trace"] }
 tracing-opentelemetry = "0.31"
-# Shots (src/shot.rs): the window's document painted again on the CPU, as
-# a PNG. The versions dioxus-native's blitz pins.
+# Shots (src/shot.rs): the window's presented frame read back on its own
+# wgpu device (the renderer's wgpu, through anyrender_vello, so the types
+# are the renderer's own), or, as the labelled fallback, its document
+# painted again on the CPU; as a PNG. The versions dioxus-native's blitz
+# pins.
 blitz-dom = "=0.3.0-beta.4"
 blitz-paint = "=0.3.0-beta.4"
 anyrender = "0.14"
+anyrender_vello = "0.15"
 anyrender_vello_cpu = "0.18"
 peniko = "0.6"
 png = "0.17"
 futures-timer = "3"
 futures-util = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+# The shots' readback, tested on a headless GPU device when there is one.
+pollster = "0.4"
 
 # A Mac window's own traffic lights, placed in the top bar's row
 # (src/mac.rs).

@@ -122,8 +122,6 @@ dependencies = [
 [[package]]
 name = "anyrender_vello"
 version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04d545f71a3f13b1099d5787c44cfeb00322cebbebbf90c4f8cdae78bee423f7"
 dependencies = [
  "anyrender",
  "debug_timer",
@@ -185,6 +183,7 @@ name = "app-shell-native"
 version = "0.1.0"
 dependencies = [
  "anyrender",
+ "anyrender_vello",
  "anyrender_vello_cpu",
  "app-shell",
  "blitz-dom",
@@ -208,12 +207,29 @@ dependencies = [
  "opentelemetry_sdk",
  "peniko",
  "png 0.17.16",
+ "pollster",
  "tokio",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
  "tray-icon",
  "wry",
+]
+
+[[package]]
+name = "app-shell-shot-probe"
+version = "0.1.0"
+dependencies = [
+ "anyrender",
+ "anyrender_vello",
+ "app-shell",
+ "app-shell-native",
+ "blitz-dom",
+ "dioxus",
+ "dioxus-native",
+ "peniko",
+ "png 0.17.16",
+ "serde_json",
 ]
 
 [[package]]

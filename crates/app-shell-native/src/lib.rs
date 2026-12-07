@@ -25,7 +25,7 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -67,9 +67,9 @@ pub struct Config {
     /// Whether the system draws the windows' frames. Off (the default):
     /// the shell's title bar is the frame, its buttons the window's.
     pub system_decorations: bool,
-    /// The name of a local control socket to answer on (`shot <path.png>`:
-    /// the app paints its window to a file; [`shot`]). `None`, the
-    /// default: none.
+    /// The name of a local control socket to answer on (`shot <path.png>
+    /// [window <id>]`: the app writes a window's presented frame to a file;
+    /// [`shot`]). `None`, the default: none.
     pub control: Option<String>,
     /// The app's id on Linux (Wayland's app id, X11's class) for every
     /// window it opens: what a window manager's rules match. `None`: the
@@ -108,6 +108,12 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     let _entered = runtime.as_ref().map(tokio::runtime::Runtime::enter);
     let event_loop = blitz_shell::create_default_event_loop();
     let winit_proxy = event_loop.create_proxy();
+    // Shots asked on the control socket reach the loop here, and wake it.
+    let wake = winit_proxy.clone();
+    let (mailbox, inbox) = shot::Mailbox::new(move || wake.wake_up());
+    if let Some(name) = config.control.as_deref() {
+        shot::serve(name, mailbox.clone());
+    }
     // The main window's events go to dioxus-native's queue; the pop-outs'
     // to this one, so neither drops the other's.
     let (proxy, queue) = BlitzShellProxy::new(winit_proxy.clone());
@@ -122,7 +128,7 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
         app_id: config.app_id.clone(),
         focus: RefCell::new(Vec::new()),
         sizes: RefCell::new(Vec::new()),
-        shots: Rc::new(RefCell::new(config.control.as_deref().map(shot::serve))),
+        renderer: RefCell::new(None),
         net: net::AppNetProvider::shared(&proxy),
     });
     let vdom = VirtualDom::new_with_props(
@@ -137,7 +143,8 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     vdom.provide_root_context(Arc::clone(&desk.net));
     let doc = DioxusDocument::new(vdom, document_config(&desk.net));
     // The main window's document, for shots (`shot`).
-    let live = shot::LiveDocument(doc.inner.clone());
+    let main_doc = doc.inner.clone();
+    let live = shot::LiveDocument(main_doc.clone());
     doc.vdom
         .in_scope(ScopeId::ROOT, move || provide_context(live));
     let attributes = frame(
@@ -157,6 +164,9 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
         closed: Vec::new(),
         own,
         own_queue,
+        shots: shot::Shots::new(inbox, mailbox),
+        main_doc,
+        occluded: HashSet::new(),
     };
     if let Err(error) = event_loop.run_app(app) {
         tracing::error!(app_shell.event_loop = %error, "the event loop could not run");
@@ -203,8 +213,10 @@ struct Desk {
     sizes: RefCell<Vec<(OsId, UnboundedSender<Size>)>>,
     /// Every window's loads (`net`): one provider, as one browser has.
     net: Arc<dyn blitz_traits::net::NetProvider>,
-    /// Shots asked on the control socket, taken by the main root.
-    shots: Rc<RefCell<Option<futures_channel::mpsc::UnboundedReceiver<shot::Job>>>>,
+    /// The main window's renderer (dioxus-native puts it in the main root's
+    /// context): shots ask it for a frame. It shares its state with the
+    /// window's own.
+    renderer: RefCell<Option<DioxusNativeWindowRenderer>>,
 }
 
 impl Desk {
@@ -393,10 +405,10 @@ fn MainRoot(props: MainRootProps) -> Element {
     let main = window.clone();
     use_hook(move || {
         *seen.main.borrow_mut() = Some(main.clone());
+        *seen.renderer.borrow_mut() = try_consume_context::<DioxusNativeWindowRenderer>();
         fit_lights(main.as_ref(), seen.decorated);
     });
     use_frame(&desk, &window, Callback::new(move |()| quit.ask(Ask::Quit)));
-    shot::use_shots(desk.shots.clone());
     (props.app)()
 }
 
@@ -429,6 +441,8 @@ fn PopoutRoot(props: PopoutRootProps) -> Element {
 struct Open {
     id: WindowId,
     view: View<DioxusNativeWindowRenderer>,
+    /// Its document, for a shot's fallback.
+    doc: Rc<RefCell<blitz_dom::BaseDocument>>,
 }
 
 /// dioxus-native's application, and the pop-outs beside its window.
@@ -444,6 +458,69 @@ struct App {
     closed: Vec<Open>,
     own: BlitzShellProxy,
     own_queue: Receiver<BlitzShellEvent>,
+    /// Shots asked on the control socket, of any window.
+    shots: shot::Shots,
+    /// The main window's document, for a shot's fallback.
+    main_doc: Rc<RefCell<blitz_dom::BaseDocument>>,
+    /// The windows the system says are entirely hidden (they draw no
+    /// frames).
+    occluded: HashSet<OsId>,
+}
+
+/// The app's windows as shots find them, by id.
+struct ShotWindows<'a> {
+    desk: &'a Desk,
+    main_doc: &'a Rc<RefCell<blitz_dom::BaseDocument>>,
+    popouts: &'a mut HashMap<OsId, Open>,
+    occluded: &'a HashSet<OsId>,
+}
+
+impl shot::Windows for ShotWindows<'_> {
+    fn with_target(&mut self, id: &str, f: &mut dyn FnMut(shot::Target<'_>)) -> Result<(), String> {
+        if id == shot::MAIN {
+            let window = self
+                .desk
+                .main
+                .borrow()
+                .clone()
+                .ok_or("the main window isn't open yet")?;
+            // A clone shares the window's renderer.
+            let mut renderer = self
+                .desk
+                .renderer
+                .borrow()
+                .clone()
+                .ok_or("the main window has no renderer yet")?;
+            let redraw = || window.request_redraw();
+            f(shot::Target {
+                renderer: &mut renderer,
+                scale: window.scale_factor(),
+                redraw: &redraw,
+                doc: Rc::clone(self.main_doc),
+                occluded: self.occluded.contains(&window.id()),
+            });
+            return Ok(());
+        }
+        if !self.popouts.values().any(|o| o.id.0 == id) {
+            let open: Vec<&str> = std::iter::once(shot::MAIN)
+                .chain(self.popouts.values().map(|o| o.id.0.as_str()))
+                .collect();
+            return Err(format!("no window {id:?} (open: {})", open.join(", ")));
+        }
+        let Some(open) = self.popouts.values_mut().find(|o| o.id.0 == id) else {
+            return Err(format!("no window {id:?}"));
+        };
+        let window = Arc::clone(&open.view.window);
+        let redraw = || window.request_redraw();
+        f(shot::Target {
+            renderer: &mut open.view.renderer,
+            scale: window.scale_factor(),
+            redraw: &redraw,
+            doc: Rc::clone(&open.doc),
+            occluded: self.occluded.contains(&window.id()),
+        });
+        Ok(())
+    }
 }
 
 /// Where `window`'s content is on screen, logical points.
@@ -462,6 +539,17 @@ fn content_rect(window: &dyn OsWindow) -> Option<Rect> {
 }
 
 impl App {
+    /// Take the shots asked on the control socket.
+    fn shots(&mut self) {
+        let mut windows = ShotWindows {
+            desk: &self.desk,
+            main_doc: &self.main_doc,
+            popouts: &mut self.popouts,
+            occluded: &self.occluded,
+        };
+        self.shots.turn(&mut windows);
+    }
+
     /// Do what the shells asked.
     fn asks(&mut self, event_loop: &dyn ActiveEventLoop) {
         let asks = std::mem::take(&mut *self.desk.requests.borrow_mut());
@@ -524,6 +612,7 @@ impl App {
         let mut view = View::init(config, event_loop, &self.own);
         let window = Arc::clone(&view.window);
         let doc = view.downcast_doc_mut::<DioxusDocument>();
+        let document = Rc::clone(&doc.inner);
         let shell = doc.inner.borrow().shell_provider.clone();
         let head: Rc<dyn dioxus::document::Document> = Rc::new(Head {
             window: Arc::clone(&window),
@@ -546,7 +635,14 @@ impl App {
             .open
             .borrow_mut()
             .push((id.clone(), Arc::clone(&window)));
-        self.popouts.insert(view.window_id(), Open { id, view });
+        self.popouts.insert(
+            view.window_id(),
+            Open {
+                id,
+                view,
+                doc: document,
+            },
+        );
     }
 
     /// Drop the pop-out's window (its document goes with it).
@@ -672,6 +768,13 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window: OsId, event: WindowEvent) {
         match &event {
             WindowEvent::Focused(on) => self.desk.focused(window, *on),
+            WindowEvent::Occluded(hidden) => {
+                if *hidden {
+                    self.occluded.insert(window);
+                } else {
+                    self.occluded.remove(&window);
+                }
+            }
             // AppKit lays its title bar out again on a resize.
             WindowEvent::SurfaceResized(_) => {
                 let os = self
@@ -697,6 +800,7 @@ impl ApplicationHandler for App {
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.own_events();
+        self.shots();
         self.asks(event_loop);
         self.inner.proxy_wake_up(event_loop);
         // The main window's turn may have asked for more.
