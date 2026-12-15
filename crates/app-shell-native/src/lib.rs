@@ -118,6 +118,18 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     // to this one, so neither drops the other's.
     let (proxy, queue) = BlitzShellProxy::new(winit_proxy.clone());
     let (own, own_queue) = BlitzShellProxy::new(winit_proxy);
+    // `dx serve`: its hot reload and hot-patches reach the main window as
+    // dioxus-native's own launch sends them, on its queue (the pop-outs
+    // take theirs when they next render).
+    #[cfg(all(feature = "hot-reload", debug_assertions))]
+    {
+        let proxy = proxy.clone();
+        dioxus_devtools::connect(move |message| {
+            proxy.send_event(BlitzShellEvent::embedder_event(
+                DioxusNativeEvent::DevserverEvent(message),
+            ));
+        });
+    }
     let desk = Rc::new(Desk {
         wake: own.clone(),
         requests: RefCell::new(Vec::new()),

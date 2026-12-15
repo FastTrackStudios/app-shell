@@ -12,6 +12,10 @@ default = []
 # with no window, windows (app-shell or a web view) opened from the tray, a
 # quick panel under the icon, start at login. A browser build never pulls it.
 tray = ["dep:wry", "dep:ksni", "dep:gtk", "dep:tray-icon"]
+# `dx serve`'s hot reload and hot-patching in the main window, in a debug
+# build: `launch` connects to dx's devserver, as dioxus-native's own launch
+# does, and dioxus-native applies what it sends.
+hot-reload = ["dioxus-native/hot-reload", "dep:dioxus-devtools"]
 
 [dependencies]
 app-shell.workspace = true
@@ -24,6 +28,8 @@ dioxus-native = { workspace = true, features = ["vello", "system-fonts", "svg", 
 # The pop-outs' views and their event loop proxy, as dioxus-native builds
 # its own window: the same versions it pins.
 blitz-shell = { version = "=0.3.0-beta.4", default-features = false }
+# dx's devserver (the `hot-reload` feature).
+dioxus-devtools = { version = "=0.8.0-alpha.3", optional = true }
 blitz-html = "=0.3.0-beta.4"
 tracing.workspace = true
 futures-channel = "0.3"
