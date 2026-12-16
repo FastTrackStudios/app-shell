@@ -40,6 +40,9 @@ pub const VARIABLES: &[(&str, &str)] = &[
     // lights in a row this tall).
     ("--as-topbar-h", "44px"),
     ("--as-topbar-bg", "#18181b"),
+    // The line under the top bar (`none`: a bar running on into the app's
+    // own under it, as Logic's title strip into its control bar).
+    ("--as-topbar-border", "1px solid #3f3f46"),
     // The sidebar: a panel a shade apart, translucent where the renderer
     // blurs what is behind it (a browser; Blitz draws the colour).
     ("--as-sidebar-bg", "rgba(28, 28, 32, 0.92)"),

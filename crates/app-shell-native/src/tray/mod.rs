@@ -318,6 +318,8 @@ pub fn run(app: TrayApp) {
         open: RefCell::new(Vec::new()),
         hub: LayoutHub::new(),
         decorated: false,
+        lights: crate::Lights::default(),
+        popped: RefCell::new(Vec::new()),
         focus: RefCell::new(Vec::new()),
         sizes: RefCell::new(Vec::new()),
     });
@@ -518,7 +520,7 @@ impl TrayLoop {
             provide_context(os_window);
         });
         if !panel {
-            fit_lights(window.as_ref(), false);
+            fit_lights(window.as_ref(), false, crate::Lights::default());
         }
         doc.initial_build();
         view.resume();
@@ -739,7 +741,7 @@ impl ApplicationHandler for TrayLoop {
                 if let Some(w) = self.windows.get(&window) {
                     let os = Arc::clone(&w.view.window);
                     if !w.panel {
-                        fit_lights(os.as_ref(), false);
+                        fit_lights(os.as_ref(), false, crate::Lights::default());
                     }
                     self.desk.resized(window, logical_size(os.as_ref()));
                 }

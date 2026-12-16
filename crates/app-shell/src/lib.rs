@@ -24,6 +24,7 @@
 mod commands;
 mod drop;
 mod geometry;
+pub mod menu;
 pub mod gestures;
 mod model;
 mod ops;
@@ -33,6 +34,7 @@ mod switcher;
 mod theme;
 #[cfg(feature = "ui")]
 pub mod ui;
+pub mod window_data;
 
 pub use commands::{Bindings, Command, DefaultKeymap, KeyChord, Keymap, Ran};
 pub use drop::{
