@@ -27,6 +27,20 @@ pub trait WindowSystem {
     fn open(&self, id: &WindowId, title: &str, bounds: Option<Rect>);
     /// Close the OS window of the pop-out `id`.
     fn close(&self, id: &WindowId);
+    /// Whether the pop-out `id` is open now.
+    fn is_open(&self, id: &WindowId) -> bool {
+        let _ = id;
+        false
+    }
+    /// Pop the platform's own menu, `menu`, up over the window `window` at
+    /// `at` (its points from its top left): `picked` is told the id of the
+    /// item picked, or `None` when it's dismissed, once it's shut. `false`
+    /// when the platform has none (the app draws its own); then `picked` is
+    /// never told.
+    fn popup_menu(&self, window: &WindowId, menu: crate::menu::Menu, at: (f64, f64), picked: Box<dyn FnOnce(Option<String>)>) -> bool {
+        let _ = (window, menu, at, picked);
+        false
+    }
 }
 
 /// The platform's [`WindowSystem`], in context (compared by identity).

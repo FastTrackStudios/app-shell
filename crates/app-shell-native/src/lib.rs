@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use app_shell::ui::{
-    HubMessage, LIGHTS_WIDTH, LayoutHub, ViewportSize, WindowControls, WindowSystem, Windows,
+    HubMessage, LayoutHub, ViewportSize, WindowControls, WindowSystem, Windows,
 };
 use app_shell::{Rect, WindowId};
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy, View, WindowConfig};
@@ -52,6 +52,8 @@ use futures_util::StreamExt;
 #[cfg(target_os = "macos")]
 use dioxus_native::winit::platform::macos::ApplicationHandlerExtMacOS;
 
+#[cfg(feature = "menu")]
+mod menu;
 pub mod net;
 pub mod shot;
 pub mod telemetry;
@@ -75,6 +77,34 @@ pub struct Config {
     /// window it opens: what a window manager's rules match. `None`: the
     /// platform's default (the program's name).
     pub app_id: Option<String>,
+    /// The platform's menu bar (macOS's), with the `menu` feature: the
+    /// app's menus after its own. `None`, the default: the platform's.
+    pub menu: Option<app_shell::menu::MenuBar>,
+    /// Told the id of each menu item picked, on the main thread.
+    pub on_menu: Option<MenuHandler>,
+    /// The top bar's height, points: the row macOS's traffic lights are
+    /// centred in (the app's theme says the same, `--as-topbar-h`). A Mac's
+    /// own title bar is 28 (Logic's: a strip of tabs, the app's bar under
+    /// it); the default, [`app_shell::ui::TOP_BAR_H`], a bar of its own.
+    pub top_bar: f64,
+    /// How far in the first traffic light sits, points (a Mac's own: 7).
+    pub lights_left: f64,
+}
+
+/// What's told a picked menu item's id (compared by identity).
+#[derive(Clone)]
+pub struct MenuHandler(pub Rc<dyn Fn(&str)>);
+
+impl std::fmt::Debug for MenuHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MenuHandler")
+    }
+}
+
+impl PartialEq for MenuHandler {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl Default for Config {
@@ -85,6 +115,10 @@ impl Default for Config {
             system_decorations: false,
             control: None,
             app_id: None,
+            menu: None,
+            on_menu: None,
+            top_bar: app_shell::ui::TOP_BAR_H,
+            lights_left: app_shell::ui::LIGHTS_LEFT,
         }
     }
 }
@@ -108,6 +142,8 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     let _entered = runtime.as_ref().map(tokio::runtime::Runtime::enter);
     let event_loop = blitz_shell::create_default_event_loop();
     let winit_proxy = event_loop.create_proxy();
+    #[cfg(feature = "menu")]
+    let menu_wake = winit_proxy.clone();
     // Shots asked on the control socket reach the loop here, and wake it.
     let wake = winit_proxy.clone();
     let (mailbox, inbox) = shot::Mailbox::new(move || wake.wake_up());
@@ -137,6 +173,8 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
         open: RefCell::new(Vec::new()),
         hub: LayoutHub::new(),
         decorated: config.system_decorations,
+        lights: Lights { row: config.top_bar, left: config.lights_left },
+        popped: RefCell::new(Vec::new()),
         app_id: config.app_id.clone(),
         focus: RefCell::new(Vec::new()),
         sizes: RefCell::new(Vec::new()),
@@ -179,6 +217,9 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
         shots: shot::Shots::new(inbox, mailbox),
         main_doc,
         occluded: HashSet::new(),
+        #[cfg(feature = "menu")]
+        menu: Menus { asked: config.menu.clone().map(|bar| (bar, Box::new(move || menu_wake.wake_up()) as Box<dyn Fn() + Send + Sync>)), installed: None, picked: Arc::default() },
+        on_menu: config.on_menu.clone(),
     };
     if let Err(error) = event_loop.run_app(app) {
         tracing::error!(app_shell.event_loop = %error, "the event loop could not run");
@@ -204,6 +245,10 @@ enum Ask {
         bounds: Option<Rect>,
     },
     Close(WindowId),
+    /// Pop the platform's menu up over `window` at `at`, `picked` told what
+    /// was picked ([`WindowSystem::popup_menu`]).
+    #[cfg_attr(not(all(feature = "menu", target_os = "macos")), allow(dead_code))]
+    Popup { window: WindowId, menu: app_shell::menu::Menu, at: (f64, f64), picked: Box<dyn FnOnce(Option<String>)> },
     /// End the event loop: the app quits.
     Quit,
 }
@@ -217,6 +262,11 @@ struct Desk {
     open: RefCell<Vec<(WindowId, Arc<dyn OsWindow>)>>,
     hub: LayoutHub,
     decorated: bool,
+    /// Where macOS's traffic lights sit ([`Config::top_bar`]).
+    lights: Lights,
+    /// Pop-up menus shut since the loop's last turn: who's told, and what
+    /// was picked ([`WindowSystem::popup_menu`]).
+    popped: RefCell<Vec<(Box<dyn FnOnce(Option<String>)>, Option<String>)>>,
     /// Every window's app id on Linux ([`Config::app_id`]).
     app_id: Option<String>,
     /// Each window's root, told when its window gains or loses the focus.
@@ -270,6 +320,26 @@ impl WindowSystem for Desk {
     fn close(&self, id: &WindowId) {
         self.ask(Ask::Close(id.clone()));
     }
+
+    fn is_open(&self, id: &WindowId) -> bool {
+        self.open.borrow().iter().any(|(open, _)| open == id)
+    }
+
+    /// On a Mac with the `menu` feature: shown on the loop's next turn,
+    /// outside every window's event handling (the menu runs its own loop
+    /// until it's shut).
+    fn popup_menu(&self, window: &WindowId, menu: app_shell::menu::Menu, at: (f64, f64), picked: Box<dyn FnOnce(Option<String>)>) -> bool {
+        #[cfg(all(feature = "menu", target_os = "macos"))]
+        {
+            self.ask(Ask::Popup { window: window.clone(), menu, at, picked });
+            true
+        }
+        #[cfg(not(all(feature = "menu", target_os = "macos")))]
+        {
+            let _ = (window, menu, at, picked);
+            false
+        }
+    }
 }
 
 /// The desk, as a prop (compared by identity).
@@ -321,19 +391,32 @@ fn named(attributes: WindowAttributes, app_id: Option<&str>) -> WindowAttributes
     attributes
 }
 
+/// The room after the system's traffic lights, points.
+const LIGHTS_AFTER: f64 = 4.0;
+
+/// Where macOS's traffic lights sit: centred in a top bar `row` points
+/// tall, the first `left` points in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lights {
+    row: f64,
+    left: f64,
+}
+
+impl Default for Lights {
+    fn default() -> Self {
+        Lights { row: app_shell::ui::TOP_BAR_H, left: app_shell::ui::LIGHTS_LEFT }
+    }
+}
+
 /// Puts macOS's traffic lights in the top bar's row; nothing elsewhere.
 /// `AppKit` lays its title bar out again on a resize, so this runs after
 /// each.
-fn fit_lights(window: &dyn OsWindow, decorated: bool) {
+fn fit_lights(window: &dyn OsWindow, decorated: bool, lights: Lights) {
     #[cfg(target_os = "macos")]
     if !decorated && window.fullscreen().is_none() {
-        mac::fit_traffic_lights(
-            window.rwh_06_window_handle(),
-            Some(app_shell::ui::TOP_BAR_H),
-            app_shell::ui::LIGHTS_LEFT,
-        );
+        mac::fit_traffic_lights(window.rwh_06_window_handle(), Some(lights.row), lights.left);
     }
-    let _ = (window, decorated);
+    let _ = (window, decorated, lights);
 }
 
 /// The controls of `window`, closing it with `close`, its lights lit
@@ -342,6 +425,7 @@ fn controls(
     window: &Arc<dyn OsWindow>,
     close: Callback<()>,
     focused: Signal<bool>,
+    lights: Lights,
 ) -> WindowControls {
     let (mini, zoom, drag) = (window.clone(), window.clone(), window.clone());
     let system = cfg!(target_os = "macos");
@@ -359,7 +443,9 @@ fn controls(
         })),
         focused: Some(focused),
         #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
-        system_lights: system.then_some(LIGHTS_WIDTH as f32),
+        // The room the system's lights take: as far in as they sit, the three
+        // and their gaps, and a little after.
+        system_lights: system.then_some((lights.left + 3.0 * app_shell::ui::LIGHT + 2.0 * app_shell::ui::LIGHT_GAP + LIGHTS_AFTER) as f32),
     }
 }
 
@@ -393,7 +479,7 @@ fn use_frame(desk: &Rc<Desk>, window: &Arc<dyn OsWindow>, close: Callback<()>) {
             }
         });
         if !desk.decorated {
-            provide_context(controls(&window, close, focused));
+            provide_context(controls(&window, close, focused, desk.lights));
         }
     });
 }
@@ -418,7 +504,7 @@ fn MainRoot(props: MainRootProps) -> Element {
     use_hook(move || {
         *seen.main.borrow_mut() = Some(main.clone());
         *seen.renderer.borrow_mut() = try_consume_context::<DioxusNativeWindowRenderer>();
-        fit_lights(main.as_ref(), seen.decorated);
+        fit_lights(main.as_ref(), seen.decorated, seen.lights);
     });
     use_frame(&desk, &window, Callback::new(move |()| quit.ask(Ask::Quit)));
     (props.app)()
@@ -436,6 +522,9 @@ struct PopoutRootProps {
 #[allow(non_snake_case, clippy::needless_pass_by_value)]
 fn PopoutRoot(props: PopoutRootProps) -> Element {
     let desk = props.desk.0.clone();
+    // The windows, as the main window has them (a pop-out's own menus pop
+    // up through them).
+    use_context_provider(|| Windows(desk.clone() as Rc<dyn WindowSystem>));
     let window = use_context::<Arc<dyn OsWindow>>();
     // Closing a pop-out gives its tabs back: the main window's shell hears
     // it, and closes this window.
@@ -458,8 +547,20 @@ struct Open {
 }
 
 /// dioxus-native's application, and the pop-outs beside its window.
+/// The menu bar: asked for, installed once the app has launched, and what
+/// was picked since the loop's last turn.
+#[cfg(feature = "menu")]
+struct Menus {
+    asked: Option<(app_shell::menu::MenuBar, Box<dyn Fn() + Send + Sync>)>,
+    installed: Option<menu::NativeMenu>,
+    picked: menu::Picked,
+}
+
 struct App {
     inner: DioxusNativeApplication,
+    #[cfg(feature = "menu")]
+    menu: Menus,
+    on_menu: Option<MenuHandler>,
     desk: Rc<Desk>,
     popout: fn(WindowId) -> Element,
     popouts: HashMap<OsId, Open>,
@@ -551,6 +652,20 @@ fn content_rect(window: &dyn OsWindow) -> Option<Rect> {
 }
 
 impl App {
+    /// Hand the app each menu item picked since the last turn.
+    fn menu_picks(&mut self) {
+        #[cfg(feature = "menu")]
+        {
+            let picked: Vec<String> = self.menu.picked.lock().map(|mut ids| std::mem::take(&mut *ids)).unwrap_or_default();
+            if let Some(handler) = &self.on_menu {
+                // (A pop-up's are its own.)
+                for id in picked.into_iter().filter(|id| !id.starts_with(menu::POPUP)) {
+                    (handler.0)(&id);
+                }
+            }
+        }
+    }
+
     /// Take the shots asked on the control socket.
     fn shots(&mut self) {
         let mut windows = ShotWindows {
@@ -564,6 +679,11 @@ impl App {
 
     /// Do what the shells asked.
     fn asks(&mut self, event_loop: &dyn ActiveEventLoop) {
+        // Pop-ups shut since: who asked is told what was picked.
+        let popped = std::mem::take(&mut *self.desk.popped.borrow_mut());
+        for (told, picked) in popped {
+            told(picked);
+        }
         let asks = std::mem::take(&mut *self.desk.requests.borrow_mut());
         for ask in asks {
             match ask {
@@ -578,9 +698,66 @@ impl App {
                         self.forget(os);
                     }
                 }
+                Ask::Popup { window, menu, at, picked } => self.popup(&window, &menu, at, picked),
                 Ask::Quit => event_loop.exit(),
             }
         }
+    }
+
+    /// Pop `menu` up over `window` at `at`, then tell `picked` what was
+    /// picked (the menu runs its own loop until it's shut; the pick comes
+    /// through the menu events, marked as the pop-up's).
+    #[cfg(all(feature = "menu", target_os = "macos"))]
+    fn popup(&mut self, window: &WindowId, menu: &app_shell::menu::Menu, at: (f64, f64), picked: Box<dyn FnOnce(Option<String>)>) {
+        use dioxus_native::winit::raw_window_handle::RawWindowHandle;
+        use muda::ContextMenu;
+        let os: Option<Arc<dyn OsWindow>> = if window.is_main() {
+            self.desk.main.borrow().clone()
+        } else {
+            self.popouts.values().find(|open| &open.id == window).map(|open| open.view.window.clone())
+        };
+        let view = os.as_ref().and_then(|os| match os.rwh_06_window_handle().window_handle().ok()?.as_raw() {
+            RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr().cast_const()),
+            _ => None,
+        });
+        let Some(view) = view else {
+            picked(None);
+            return;
+        };
+        let popup = menu::popup(menu);
+        // The menu runs its own loop until it's shut: shown from the main
+        // run loop once this event's handling is done, never inside it
+        // (winit refuses an event while it's handling one). What was picked
+        // is left for the loop's next turn, and the loop woken for it.
+        let (ids, desk) = (Arc::clone(&self.menu.picked), Rc::clone(&self.desk));
+        let told = RefCell::new(Some(picked));
+        let shown = block2::RcBlock::new(move || {
+            let _held = &os;
+            // SAFETY: an AppKit window handle's `ns_view` is the window's
+            // content view, alive while the window is (held by the block);
+            // this runs on the main thread, from its run loop.
+            unsafe {
+                popup.show_context_menu_for_nsview(view, Some(dioxus_native::winit::dpi::Position::Logical(dioxus_native::winit::dpi::LogicalPosition::new(at.0, at.1))));
+            }
+            let id = ids.lock().ok().and_then(|mut ids| {
+                let at = ids.iter().position(|id| id.starts_with(menu::POPUP))?;
+                let id = ids.remove(at);
+                ids.retain(|id| !id.starts_with(menu::POPUP));
+                Some(id[menu::POPUP.len()..].to_owned())
+            });
+            if let Some(told) = told.borrow_mut().take() {
+                desk.popped.borrow_mut().push((told, id));
+                desk.wake.wake_up();
+            }
+        });
+        // SAFETY: the block is run once on the main thread by its run loop;
+        // what it holds is the main thread's and lives in the block.
+        unsafe { objc2_foundation::NSRunLoop::mainRunLoop().performBlock(&shown) };
+    }
+
+    #[cfg(not(all(feature = "menu", target_os = "macos")))]
+    fn popup(&mut self, _window: &WindowId, _menu: &app_shell::menu::Menu, _at: (f64, f64), picked: Box<dyn FnOnce(Option<String>)>) {
+        picked(None);
     }
 
     fn open(
@@ -639,7 +816,7 @@ impl App {
             provide_context(hub);
             provide_context(os_window);
         });
-        fit_lights(window.as_ref(), self.desk.decorated);
+        fit_lights(window.as_ref(), self.desk.decorated, self.desk.lights);
         doc.initial_build();
         view.resume();
         view.request_redraw();
@@ -767,6 +944,12 @@ impl ApplicationHandler for App {
 
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.can_create_surfaces(event_loop);
+        // The app has launched: the menu bar now, or winit's default
+        // (made as the app launches) replaces it.
+        #[cfg(feature = "menu")]
+        if let Some((bar, wake)) = self.menu.asked.take() {
+            self.menu.installed = Some(menu::install(&bar, Arc::clone(&self.menu.picked), wake));
+        }
         for open in self.popouts.values_mut() {
             open.view.resume();
         }
@@ -795,7 +978,7 @@ impl ApplicationHandler for App {
                     .map(|o| Arc::clone(&o.view.window))
                     .or_else(|| self.desk.main.borrow().clone());
                 if let Some(os) = os {
-                    fit_lights(os.as_ref(), self.desk.decorated);
+                    fit_lights(os.as_ref(), self.desk.decorated, self.desk.lights);
                     self.desk.resized(window, logical_size(os.as_ref()));
                 }
             }
@@ -811,6 +994,7 @@ impl ApplicationHandler for App {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.menu_picks();
         self.own_events();
         self.shots();
         self.asks(event_loop);

@@ -320,7 +320,7 @@ pub fn TopBar(
         div {
             class: "as-topbar",
             "data-form": "desktop",
-            style: "flex: none; height: var(--as-topbar-h); display: grid; grid-template-columns: {columns}; align-items: center; background-color: var(--as-topbar-bg); border-bottom: 1px solid var(--as-border); min-width: 0;",
+            style: "flex: none; height: var(--as-topbar-h); display: grid; grid-template-columns: {columns}; align-items: center; background-color: var(--as-topbar-bg); border-bottom: var(--as-topbar-border); min-width: 0;",
             DragArea {
                 style: "min-width: 0; height: 100%; gap: 2px; padding-left: 6px; overflow: hidden;".to_owned(),
                 WindowLights {}

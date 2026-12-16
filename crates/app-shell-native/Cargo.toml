@@ -12,6 +12,9 @@ default = []
 # with no window, windows (app-shell or a web view) opened from the tray, a
 # quick panel under the icon, start at login. A browser build never pulls it.
 tray = ["dep:wry", "dep:ksni", "dep:gtk", "dep:tray-icon"]
+# The platform's menu bar from the app's `app_shell::menu::MenuBar`
+# (`Config::menu`), its picks handed to `Config::on_menu`.
+menu = ["dep:muda"]
 # `dx serve`'s hot reload and hot-patching in the main window, in a debug
 # build: `launch` connects to dx's devserver, as dioxus-native's own launch
 # does, and dioxus-native applies what it sends.
@@ -30,6 +33,8 @@ dioxus-native = { workspace = true, features = ["vello", "system-fonts", "svg", 
 blitz-shell = { version = "=0.3.0-beta.4", default-features = false }
 # dx's devserver (the `hot-reload` feature).
 dioxus-devtools = { version = "=0.8.0-alpha.3", optional = true }
+# The menu bar (the `menu` feature).
+muda = { version = "0.21", optional = true, default-features = false }
 blitz-html = "=0.3.0-beta.4"
 tracing.workspace = true
 futures-channel = "0.3"
@@ -69,7 +74,9 @@ pollster = "0.4"
 # (src/mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSButton", "NSControl", "NSApplication", "NSRunningApplication"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSThread"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSThread", "NSRunLoop", "block2"] }
+# A pop-up menu shown from the main run loop, outside winit's event handling.
+block2 = "0.6"
 
 # The tray on Linux: a StatusNotifierItem over D-Bus (KDE, GNOME with the
 # AppIndicator extension, most panels), no GTK needed for the tray itself.

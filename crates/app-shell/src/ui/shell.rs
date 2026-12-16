@@ -1341,6 +1341,7 @@ pub fn AppShell(
     use_hook({
         let hub = hub.clone();
         let window = window.clone();
+        let system = windows.clone();
         move || {
             let Some(hub) = hub else { return };
             if window.is_main() {
@@ -1363,7 +1364,14 @@ pub fn AppShell(
                             }
                         }
                         HubMessage::Closed(id) => {
-                            shell.apply(|w| w.close_window(&id));
+                            // A pop-out of the layout gives its tabs back; a
+                            // window the app opened itself (Settings, opened
+                            // by id) is closed as asked.
+                            if layout.peek().windows.iter().any(|w| w.id == id) {
+                                shell.apply(|w| w.close_window(&id));
+                            } else if let Some(system) = &system {
+                                system.0.close(&id);
+                            }
                         }
                         HubMessage::Moved(id, bounds) => {
                             shell.apply(|w| w.set_window_bounds(&id, bounds));
