@@ -1,10 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/app-shell", "crates/app-shell-native", "examples/gallery"]
+members = [
+    "crates/app-shell",
+    "crates/app-shell-native",
+    "examples/gallery",
+    "examples/shot-probe",
+]
 # Architect's extensions on the shell: a workspace of its own, on the
 # dioxus Architect pins (by git rev), so app-shell itself stays on the
 # published alpha. See crates/app-shell-extensions/README.md.
-exclude = ["crates/app-shell-extensions"]
+# patches/: published crates with a fix, patched in below, not members.
+exclude = ["crates/app-shell-extensions", "patches/anyrender_vello"]
 
 [workspace.package]
 version = "0.1.0"
@@ -34,3 +40,9 @@ inherits = "dev"
 
 [profile.android-dev]
 inherits = "dev"
+
+# The window renderer with a frame grab, so this workspace's shots (its
+# examples and tests) are the presented frame: patches/anyrender_vello/PATCH.md.
+# Only this workspace: an app on app-shell patches its own renderer.
+[patch.crates-io]
+anyrender_vello = { path = "patches/anyrender_vello" }

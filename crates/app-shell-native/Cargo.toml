@@ -12,6 +12,10 @@ default = []
 # with no window, windows (app-shell or a web view) opened from the tray, a
 # quick panel under the icon, start at login. A browser build never pulls it.
 tray = ["dep:wry", "dep:ksni", "dep:gtk", "dep:tray-icon"]
+# `dx serve`'s hot reload and hot-patching in the main window, in a debug
+# build: `launch` connects to dx's devserver, as dioxus-native's own launch
+# does, and dioxus-native applies what it sends.
+hot-reload = ["dioxus-native/hot-reload", "dep:dioxus-devtools"]
 
 [dependencies]
 app-shell.workspace = true
@@ -24,6 +28,8 @@ dioxus-native = { workspace = true, features = ["vello", "system-fonts", "svg", 
 # The pop-outs' views and their event loop proxy, as dioxus-native builds
 # its own window: the same versions it pins.
 blitz-shell = { version = "=0.3.0-beta.4", default-features = false }
+# dx's devserver (the `hot-reload` feature).
+dioxus-devtools = { version = "=0.8.0-alpha.3", optional = true }
 blitz-html = "=0.3.0-beta.4"
 tracing.workspace = true
 futures-channel = "0.3"
@@ -40,16 +46,24 @@ opentelemetry = "0.30"
 opentelemetry_sdk = { version = "0.30", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.30", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls-webpki-roots", "trace"] }
 tracing-opentelemetry = "0.31"
-# Shots (src/shot.rs): the window's document painted again on the CPU, as
-# a PNG. The versions dioxus-native's blitz pins.
+# Shots (src/shot.rs): the window's presented frame read back on its own
+# wgpu device (the renderer's wgpu, through anyrender_vello, so the types
+# are the renderer's own), or, as the labelled fallback, its document
+# painted again on the CPU; as a PNG. The versions dioxus-native's blitz
+# pins.
 blitz-dom = "=0.3.0-beta.4"
 blitz-paint = "=0.3.0-beta.4"
 anyrender = "0.14"
+anyrender_vello = "0.15"
 anyrender_vello_cpu = "0.18"
 peniko = "0.6"
 png = "0.17"
 futures-timer = "3"
 futures-util = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+# The shots' readback, tested on a headless GPU device when there is one.
+pollster = "0.4"
 
 # A Mac window's own traffic lights, placed in the top bar's row
 # (src/mac.rs).

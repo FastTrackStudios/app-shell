@@ -1,0 +1,23 @@
+[package]
+name = "app-shell-shot-probe"
+description = "app-shell's shot test app: two windows, each with a custom paint widget that fills a GPU texture with a colour of its own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+app-shell.workspace = true
+app-shell-native.workspace = true
+dioxus = { workspace = true, features = ["macro", "html", "signals", "hooks"] }
+dioxus-native = { workspace = true, features = ["vello"] }
+# The widget's GPU texture: the window's own device (anyrender_vello's
+# DeviceHandle) and the scene that draws it.
+anyrender = "0.14"
+blitz-dom = "=0.3.0-beta.4"
+anyrender_vello = "0.15"
+peniko = "0.6"
+
+[dev-dependencies]
+png = "0.17"
+serde_json.workspace = true
