@@ -118,6 +118,10 @@ impl Visibility {
         }
     }
 
+    pub(super) fn suppressed(&self) -> bool {
+        self.applied
+    }
+
     pub(super) fn change(&mut self) -> Option<bool> {
         let hidden = self.hidden.load(Ordering::Relaxed);
         (std::mem::replace(&mut self.applied, hidden) != hidden).then_some(hidden)
