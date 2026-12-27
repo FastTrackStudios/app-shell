@@ -988,6 +988,24 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window: OsId, event: WindowEvent) {
         match &event {
+            // Wayland delivers a frame callback when this surface can draw
+            // again. Winit keeps requests pending until then. Only arm it
+            // when Blitz can commit a buffer, or we could wait forever.
+            #[cfg(target_os = "linux")]
+            WindowEvent::RedrawRequested
+                if !self.visibility.suppressed() && !self.occluded.contains(&window) =>
+            {
+                if let Some(open) = self.popouts.get(&window) {
+                    if !open.doc.borrow().has_pending_critical_resources() {
+                        open.view.window.pre_present_notify();
+                    }
+                } else if let Some(main) = self.desk.main.borrow().as_ref()
+                    && main.id() == window
+                    && !self.main_doc.borrow().has_pending_critical_resources()
+                {
+                    main.pre_present_notify();
+                }
+            }
             WindowEvent::Focused(on) => self.desk.focused(window, *on),
             WindowEvent::Occluded(hidden) => {
                 if *hidden {
