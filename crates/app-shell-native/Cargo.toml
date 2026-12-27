@@ -82,6 +82,7 @@ block2 = "0.6"
 # AppIndicator extension, most panels), no GTK needed for the tray itself.
 # GTK runs wry's web views there.
 [target.'cfg(target_os = "linux")'.dependencies]
+serde_json.workspace = true
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"], optional = true }
 gtk = { version = "0.18", optional = true }
 

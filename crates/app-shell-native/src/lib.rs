@@ -57,6 +57,8 @@ mod menu;
 pub mod net;
 pub mod shot;
 pub mod telemetry;
+#[cfg(target_os = "linux")]
+mod workspaces;
 
 pub use dioxus_native::winit;
 
@@ -153,6 +155,11 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     // The main window's events go to dioxus-native's queue; the pop-outs'
     // to this one, so neither drops the other's.
     let (proxy, queue) = BlitzShellProxy::new(winit_proxy.clone());
+    #[cfg(target_os = "linux")]
+    let visibility = {
+        let wake = winit_proxy.clone();
+        workspaces::Visibility::watch(move || wake.wake_up())
+    };
     let (own, own_queue) = BlitzShellProxy::new(winit_proxy);
     // `dx serve`: its hot reload and hot-patches reach the main window as
     // dioxus-native's own launch sends them, on its queue (the pop-outs
@@ -207,6 +214,8 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
     let window =
         WindowConfig::with_attributes(Box::new(doc), DioxusNativeWindowRenderer::new(), attributes);
     let app = App {
+        #[cfg(target_os = "linux")]
+        visibility,
         inner: DioxusNativeApplication::new(proxy, queue, window),
         desk,
         popout,
@@ -557,6 +566,8 @@ struct Menus {
 }
 
 struct App {
+    #[cfg(target_os = "linux")]
+    visibility: workspaces::Visibility,
     inner: DioxusNativeApplication,
     #[cfg(feature = "menu")]
     menu: Menus,
@@ -958,6 +969,21 @@ impl ApplicationHandler for App {
 
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
         self.inner.new_events(event_loop, cause);
+        // Go through Blitz's visibility gate, including frames requested
+        // directly by the document. Leaving occlusion requests a fresh frame.
+        #[cfg(target_os = "linux")]
+        if let Some(hidden) = self.visibility.change() {
+            let main = self.desk.main.borrow().as_ref().map(|window| window.id());
+            if let Some(id) = main.filter(|id| !self.occluded.contains(id)) {
+                self.inner
+                    .window_event(event_loop, id, WindowEvent::Occluded(hidden));
+            }
+            for (id, open) in &mut self.popouts {
+                if !self.occluded.contains(id) {
+                    open.view.handle_winit_event(WindowEvent::Occluded(hidden));
+                }
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window: OsId, event: WindowEvent) {
