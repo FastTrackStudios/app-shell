@@ -82,6 +82,8 @@ pub struct Config {
     pub menu: Option<app_shell::menu::MenuBar>,
     /// Told the id of each menu item picked, on the main thread.
     pub on_menu: Option<MenuHandler>,
+    /// Consulted before closing the main window or quitting from the frame.
+    pub on_close: Option<CloseGuard>,
     /// The top bar's height, points: the row macOS's traffic lights are
     /// centred in (the app's theme says the same, `--as-topbar-h`). A Mac's
     /// own title bar is 28 (Logic's: a strip of tabs, the app's bar under
@@ -107,6 +109,40 @@ impl PartialEq for MenuHandler {
     }
 }
 
+/// Return false to keep the main window open, for instance during a save.
+#[derive(Clone)]
+pub struct CloseGuard(pub Rc<dyn Fn() -> bool>);
+
+impl std::fmt::Debug for CloseGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CloseGuard")
+    }
+}
+
+impl PartialEq for CloseGuard {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl CloseGuard {
+    fn permits(guard: Option<&Self>, popout: bool) -> bool {
+        popout || guard.is_none_or(|guard| (guard.0)())
+    }
+}
+
+#[test]
+fn a_close_guard_only_intercepts_the_main_window() {
+    assert!(CloseGuard::permits(None, false));
+    let refuse = CloseGuard(Rc::new(|| false));
+    assert!(!CloseGuard::permits(Some(&refuse), false));
+    assert!(CloseGuard::permits(Some(&refuse), true));
+    assert!(CloseGuard::permits(
+        Some(&CloseGuard(Rc::new(|| true))),
+        false
+    ));
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -117,6 +153,7 @@ impl Default for Config {
             app_id: None,
             menu: None,
             on_menu: None,
+            on_close: None,
             top_bar: app_shell::ui::TOP_BAR_H,
             lights_left: app_shell::ui::LIGHTS_LEFT,
         }
@@ -220,6 +257,7 @@ pub fn launch(main: fn() -> Element, popout: fn(WindowId) -> Element, config: Co
         #[cfg(feature = "menu")]
         menu: Menus { asked: config.menu.clone().map(|bar| (bar, Box::new(move || menu_wake.wake_up()) as Box<dyn Fn() + Send + Sync>)), installed: None, picked: Arc::default() },
         on_menu: config.on_menu.clone(),
+        on_close: config.on_close.clone(),
     };
     if let Err(error) = event_loop.run_app(app) {
         tracing::error!(app_shell.event_loop = %error, "the event loop could not run");
@@ -561,6 +599,7 @@ struct App {
     #[cfg(feature = "menu")]
     menu: Menus,
     on_menu: Option<MenuHandler>,
+    on_close: Option<CloseGuard>,
     desk: Rc<Desk>,
     popout: fn(WindowId) -> Element,
     popouts: HashMap<OsId, Open>,
@@ -657,9 +696,10 @@ impl App {
         #[cfg(feature = "menu")]
         {
             let picked: Vec<String> = self.menu.picked.lock().map(|mut ids| std::mem::take(&mut *ids)).unwrap_or_default();
-            if let Some(handler) = &self.on_menu {
-                // (A pop-up's are its own.)
-                for id in picked.into_iter().filter(|id| !id.starts_with(menu::POPUP)) {
+            for id in picked.into_iter().filter(|id| !id.starts_with(menu::POPUP)) {
+                if id == menu::QUIT && self.on_close.is_some() {
+                    self.desk.ask(Ask::Quit);
+                } else if let Some(handler) = &self.on_menu {
                     (handler.0)(&id);
                 }
             }
@@ -699,7 +739,11 @@ impl App {
                     }
                 }
                 Ask::Popup { window, menu, at, picked } => self.popup(&window, &menu, at, picked),
-                Ask::Quit => event_loop.exit(),
+                Ask::Quit => {
+                    if CloseGuard::permits(self.on_close.as_ref(), false) {
+                        event_loop.exit();
+                    }
+                }
             }
         }
     }
@@ -948,7 +992,12 @@ impl ApplicationHandler for App {
         // (made as the app launches) replaces it.
         #[cfg(feature = "menu")]
         if let Some((bar, wake)) = self.menu.asked.take() {
-            self.menu.installed = Some(menu::install(&bar, Arc::clone(&self.menu.picked), wake));
+            self.menu.installed = Some(menu::install(
+                &bar,
+                Arc::clone(&self.menu.picked),
+                self.on_close.is_some(),
+                wake,
+            ));
         }
         for open in self.popouts.values_mut() {
             open.view.resume();
@@ -961,6 +1010,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window: OsId, event: WindowEvent) {
+        if matches!(event, WindowEvent::CloseRequested)
+            && !CloseGuard::permits(self.on_close.as_ref(), self.popouts.contains_key(&window))
+        {
+            return;
+        }
         match &event {
             WindowEvent::Focused(on) => self.desk.focused(window, *on),
             WindowEvent::Occluded(hidden) => {

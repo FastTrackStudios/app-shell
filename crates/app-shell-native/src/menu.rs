@@ -19,7 +19,12 @@ pub(crate) type Picked = Arc<Mutex<Vec<String>>>;
 /// Make `bar` the app's menu bar (macOS: after the app has launched, or
 /// winit's own default menu replaces it). `wake` wakes the event loop when
 /// an item is picked; its id is pushed onto `picked`.
-pub(crate) fn install(bar: &MenuBar, picked: Picked, wake: impl Fn() + Send + Sync + 'static) -> NativeMenu {
+pub(crate) fn install(
+    bar: &MenuBar,
+    picked: Picked,
+    _guarded: bool,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> NativeMenu {
     let menu = muda::Menu::new();
     let mut submenus = Vec::new();
     // macOS's first menu is the app's own, titled with its name.
@@ -35,7 +40,16 @@ pub(crate) fn install(bar: &MenuBar, picked: Picked, wake: impl Fn() + Send + Sy
             Box::new(PredefinedMenuItem::hide_others(None)),
             Box::new(PredefinedMenuItem::show_all(None)),
             Box::new(PredefinedMenuItem::separator()),
-            Box::new(PredefinedMenuItem::quit(None)),
+            if _guarded {
+                Box::new(muda::MenuItem::with_id(
+                    QUIT,
+                    "Quit",
+                    true,
+                    "Cmd+Q".parse().ok(),
+                ))
+            } else {
+                Box::new(PredefinedMenuItem::quit(None))
+            },
         ];
         append(&app, &items);
         let _ = menu.append(&app);
@@ -54,8 +68,14 @@ pub(crate) fn install(bar: &MenuBar, picked: Picked, wake: impl Fn() + Send + Sy
         }
         wake();
     }));
-    NativeMenu { _menu: menu, _submenus: submenus }
+    NativeMenu {
+        _menu: menu,
+        _submenus: submenus,
+    }
 }
+
+/// A guarded quit takes the same path as the frame button.
+pub(crate) const QUIT: &str = "app-shell:quit";
 
 /// What a pop-up menu's items' ids start with: told back to the pop-up, not
 /// to the app's menu handler.
