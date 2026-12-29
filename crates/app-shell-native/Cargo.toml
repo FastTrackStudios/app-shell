@@ -84,6 +84,10 @@ block2 = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"], optional = true }
 gtk = { version = "0.18", optional = true }
+# A closed window off the screen on Wayland (src/wayland.rs), through the
+# connection winit has; the features winit's own Wayland side has on.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 
 # The tray on macOS (the menu bar) and Windows (the notification area).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

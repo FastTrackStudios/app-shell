@@ -603,10 +603,9 @@ struct App {
     desk: Rc<Desk>,
     popout: fn(WindowId) -> Element,
     popouts: HashMap<OsId, Open>,
-    /// Pop-outs closed, hidden (minimised on Wayland) and kept until the
-    /// app ends: destroying a
-    /// window's Vulkan swapchain while the app runs crashed NVIDIA's
-    /// driver (a null call in `NativeSwapchain`'s drop).
+    /// Pop-outs closed, off the screen and kept until the app ends:
+    /// destroying a window's Vulkan swapchain while the app runs crashed
+    /// NVIDIA's driver (a null call in `NativeSwapchain`'s drop).
     closed: Vec<Open>,
     own: BlitzShellProxy,
     own_queue: Receiver<BlitzShellEvent>,
@@ -889,15 +888,25 @@ impl App {
         );
     }
 
-    /// Drop the pop-out's window (its document goes with it).
+    /// Close the pop-out's window: its document stops drawing (its panes
+    /// are gone from the layout) and it leaves the screen.
     fn forget(&mut self, os: OsId) {
         if let Some(open) = self.popouts.remove(&os) {
             self.desk.open.borrow_mut().retain(|(w, _)| *w != open.id);
-            // Wayland has no hiding a window: minimised, and its document
-            // stopped from drawing (its panes are gone from the layout).
             open.view.window.set_visible(false);
+            // winit can't hide a Wayland window. Minimised at once, where
+            // the desktop does that (niri doesn't), and taken off the
+            // screen once its last frame has been shown.
             open.view.window.set_minimized(true);
             self.closed.push(open);
+            #[cfg(target_os = "linux")]
+            {
+                let proxy = self.own.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(wayland::LAST_FRAME);
+                    proxy.send_event(BlitzShellEvent::embedder_event(wayland::LastFrameShown(os)));
+                });
+            }
         }
     }
 
@@ -953,6 +962,12 @@ impl App {
                     self.popout_event(window_id, WindowEvent::CloseRequested);
                 }
                 BlitzShellEvent::Embedder(event) => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(wayland::LastFrameShown(os)) = event.downcast_ref()
+                        && let Some(open) = self.closed.iter().find(|o| o.view.window.id() == *os)
+                    {
+                        wayland::unmap(open.view.window.as_ref());
+                    }
                     if let Some(DioxusNativeEvent::CreateHeadElement {
                         window,
                         name,
@@ -1128,6 +1143,8 @@ fn logical_size(window: &dyn OsWindow) -> (f64, f64) {
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(feature = "tray")]
 pub mod tray;
 
