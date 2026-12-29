@@ -619,6 +619,17 @@ struct App {
     occluded: HashSet<OsId>,
 }
 
+impl Drop for App {
+    /// The loop has ended and the process with it: the pop-outs, closed or
+    /// still open, are left to it. Destroying the swapchains of two or more
+    /// here, the main window's gone already, is the same null call in
+    /// NVIDIA's driver ([`closed`](Self::closed)).
+    fn drop(&mut self) {
+        let open = self.popouts.drain().map(|(_, open)| open);
+        self.closed.drain(..).chain(open).for_each(std::mem::forget);
+    }
+}
+
 /// The app's windows as shots find them, by id.
 struct ShotWindows<'a> {
     desk: &'a Desk,
